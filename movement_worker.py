@@ -606,10 +606,20 @@ STATIONARY_ATTACK_FACING_ZONE_SHIFT = 0.0075
 # window the character always walks back to the 桩, because a tolerance band that
 # merely "holds" a small drift left it standing a pixel or two off the stake
 # (the operator rejected that).  This flag is his explicit request for the band.
-STATIONARY_ATTACK_BLUR_ZONE = 0.03
+#
+# 0.045 (operator 2026-11-22: "把范围桩的范围再扩大一些"): the old 0.030 was
+# three marker columns, and a knockback of three or four columns still started a
+# walk back.  0.045 is five columns - still inside the attack reach, so nothing
+# is attacked from outside it - and a wider band means fewer corrections in a
+# fight that keeps pushing the character around.
+STATIONARY_ATTACK_BLUR_ZONE = 0.045
+# The UI's 范围 field edits this value; the bounds are enforced in both places so
+# a hand-edited configuration can never widen the window past the attack reach.
+STATIONARY_ATTACK_BLUR_ZONE_MIN = 0.015
+STATIONARY_ATTACK_BLUR_ZONE_MAX = 0.200
 # How far inside the zone a return leg may aim, as a fraction of the zone.  A
 # full-width draw means the temporary goal can use the complete accepted blur
-# zone (anchor +/-0.030 X), while the goal remains fixed for that whole leg.
+# zone (anchor +/-0.045 X), while the goal remains fixed for that whole leg.
 STATIONARY_ATTACK_BLUR_TARGET_JITTER = 1.0
 # The standing position has a Y half too, and it uses the same anchor band:
 # marker Y moves by a minimap pixel on its own, and a jump spent on that jitter
@@ -5784,6 +5794,10 @@ class MovementWorker(threading.Thread):
         # ``STATIONARY_ATTACK_BLUR_ZONE``).  Off by default and only settable
         # while a 桩 mode is selected.
         self.stationary_blur_enabled = False
+        # Half-width of the 范围桩 window, adjustable from the UI (0.015 .. 0.200).
+        # It is an instance value, not the module constant, so a change takes
+        # effect on the next settings push without a restart.
+        self.stationary_blur_zone = float(STATIONARY_ATTACK_BLUR_ZONE)
         self._stationary_blur_target_x: Optional[float] = None
         # 跑花模式 retains the ordinary patrol state machine.  This flag only
         # gates combat actions against the movement-owned confirmed layer.
@@ -10970,10 +10984,38 @@ class MovementWorker(threading.Thread):
             LOG.info(
                 "模糊桩 %s (zone +/-%.3f, return target offset up to %.3f)",
                 "enabled" if enabled else "disabled",
-                STATIONARY_ATTACK_BLUR_ZONE,
-                STATIONARY_ATTACK_BLUR_ZONE * STATIONARY_ATTACK_BLUR_TARGET_JITTER,
+                self.stationary_blur_zone,
+                self.stationary_blur_zone * STATIONARY_ATTACK_BLUR_TARGET_JITTER,
             )
         self._stationary_blur_target_x = None
+
+    def set_stationary_blur_zone(self, zone: float) -> None:
+        """Set the 范围桩 half-width (normalised minimap X).
+
+        The UI's 范围 field edits this value directly (15 .. 200 there means
+        0.015 .. 0.200 here).  A target drawn for the previous width is dropped,
+        so an in-flight return leg can never walk to a point outside the new
+        window.
+        """
+
+        try:
+            value = float(zone)
+        except (TypeError, ValueError):
+            return
+        value = max(
+            STATIONARY_ATTACK_BLUR_ZONE_MIN,
+            min(STATIONARY_ATTACK_BLUR_ZONE_MAX, value),
+        )
+        if abs(value - self.stationary_blur_zone) <= 1e-6:
+            return
+        previous = self.stationary_blur_zone
+        self.stationary_blur_zone = value
+        self._stationary_blur_target_x = None
+        LOG.info(
+            "模糊桩 zone %.3f -> %.3f (return target offset up to %.3f)",
+            previous, value,
+            value * STATIONARY_ATTACK_BLUR_TARGET_JITTER,
+        )
 
     def _stationary_blur_target_for_leg(
         self, anchor_x: float, player_x: float,
@@ -10995,14 +11037,14 @@ class MovementWorker(threading.Thread):
             return None
         target = self._stationary_blur_target_x
         if target is None:
-            reach = STATIONARY_ATTACK_BLUR_ZONE * STATIONARY_ATTACK_BLUR_TARGET_JITTER
+            reach = self.stationary_blur_zone * STATIONARY_ATTACK_BLUR_TARGET_JITTER
             target = float(anchor_x) + random.uniform(-reach, reach)
             self._stationary_blur_target_x = target
             LOG.info(
                 "STATIONARY BLUR: this return leg aims at %.6f "
                 "(anchor %.6f, offset %+.6f, zone +/-%.3f, marker %.6f)",
                 target, float(anchor_x), target - float(anchor_x),
-                STATIONARY_ATTACK_BLUR_ZONE, float(player_x),
+                self.stationary_blur_zone, float(player_x),
             )
         return target
 
@@ -14464,7 +14506,7 @@ class MovementWorker(threading.Thread):
             if facing == "left" else STATIONARY_ATTACK_FACING_ZONE_SHIFT
         )
         half = (
-            max(STATIONARY_ATTACK_X_TOLERANCE, STATIONARY_ATTACK_BLUR_ZONE)
+            max(STATIONARY_ATTACK_X_TOLERANCE, self.stationary_blur_zone)
             if self.stationary_blur_enabled else STATIONARY_ATTACK_X_TOLERANCE
         )
         # Keep the facing bias, but never let a side be narrower than the
@@ -19071,7 +19113,7 @@ class MovementWorker(threading.Thread):
             # direction is only useful after the cast animation can no longer
             # consume it as a movement input.
             post_attack_wait = max(
-                0.20,
+                0.70,
                 min(5.00, float(getattr(
                     self, "small_step_post_attack_seconds", 0.70,
                 ))),

@@ -62,7 +62,7 @@ AUTH_LOCAL_STATE_KEY = "_local"
 ACTIVATION_SERVER_ENDPOINT = "https://211.149.169.194:8443"
 ACTIVATION_SERVER_PIN_FILE = "activation_server_pin.json"
 # The signed legacy document keeps an edition field for wire compatibility,
-# but MoonEclipse now has one product edition.  Existing normal/NP documents
+# but HoneyChat now has one product edition.  Existing normal/NP documents
 # remain valid; neither value changes available features.
 _LEGACY_EDITION_VALUES = {"normal", "np"}
 # A complete hardware fingerprint is stable while the assistant process is
@@ -116,7 +116,7 @@ def _dpapi_protect(payload: bytes) -> bytes:
     kernel32.LocalFree.argtypes = (wintypes.HLOCAL,)
     kernel32.LocalFree.restype = wintypes.HLOCAL
     if not crypt32.CryptProtectData(
-        ctypes.byref(source), "MoonEclipse CIM identity v1", None,
+        ctypes.byref(source), "HoneyChat CIM identity v1", None,
         None, None, 0, ctypes.byref(protected),
     ):
         raise ctypes.WinError(ctypes.get_last_error())
@@ -312,13 +312,13 @@ def _recording_config_root(root: Optional[Path] = None) -> Path:
 
     if root is not None:
         return Path(root)
-    configured = os.environ.get("MOONECLIPSE_CONFIG_DIR")
+    configured = os.environ.get("HONEYCHAT_CONFIG_DIR")
     if configured:
         return Path(configured)
     package_root = runtime_root()
     # Keep entitlement and user_config together even when an update is
     # launched directly from the overlaid ``app`` folder rather than through
-    # the installer-created launcher that sets MOONECLIPSE_CONFIG_DIR.
+    # the installer-created launcher that sets HONEYCHAT_CONFIG_DIR.
     for candidate in (package_root / "助手配置", package_root.parent / "助手配置"):
         if candidate.is_dir():
             return candidate

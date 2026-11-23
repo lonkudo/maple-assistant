@@ -8,9 +8,12 @@ normal AttackWorker remains the sole owner of timing and input arbitration.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 import random
 import threading
 from typing import Iterable, Optional
+
+LOG = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -49,33 +52,81 @@ class ComboAttackPlan:
     A key is returned once for every eligible attack beat.  A ``None`` key is
     a deliberate idle beat: the surrounding AttackWorker keeps its cadence,
     but does not send an input.  Equal bounds never call the random generator.
+
+    **Order mode.**  ``order`` selects how a ROUND is played:
+
+    * ``0`` (顺序, the default) - the three runs are played in the configured
+      order, exactly as they always were;
+    * ``1`` (乱序) - the order of ONE round is shuffled, and a new shuffle is
+      drawn when the next round starts.  The run contents and their counts do
+      not change: only which run comes first/second/third.
+
+    Shuffling per round (not per beat) keeps each run's count intact, so a
+    "3 + 2 + 1" plan still spends 3, 2 and 1 beats - it just may do them in a
+    different order.
     """
 
     SLOT_COUNT = 3
+    ORDER_SEQUENTIAL = 0
+    ORDER_SHUFFLE = 1
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._enabled = False
+        self._order_mode = self.ORDER_SEQUENTIAL
         self._slots = tuple(
             ComboAttackSlot(1, 1, None) for _ in range(self.SLOT_COUNT)
         )
-        self._slot_index = 0
+        self._play_order = [0, 1, 2]        # slot indices, in the order played
+        self._order_pos = 0
         self._remaining = 0
 
-    def configure(self, enabled: bool, slots: Iterable[object]) -> None:
+    def configure(
+        self, enabled: bool, slots: Iterable[object], *,
+        order: int = ORDER_SEQUENTIAL,
+    ) -> None:
         normalized = [ComboAttackSlot.from_value(slot) for slot in slots]
         normalized = normalized[:self.SLOT_COUNT]
         while len(normalized) < self.SLOT_COUNT:
             normalized.append(ComboAttackSlot(1, 1, None))
+        try:
+            order_mode = int(order)
+        except (TypeError, ValueError):
+            order_mode = self.ORDER_SEQUENTIAL
+        if order_mode != self.ORDER_SHUFFLE:
+            order_mode = self.ORDER_SEQUENTIAL
         with self._lock:
             normalized_slots = tuple(normalized)
             if (self._enabled == bool(enabled)
-                    and self._slots == normalized_slots):
+                    and self._slots == normalized_slots
+                    and self._order_mode == order_mode):
                 return
             self._enabled = bool(enabled)
             self._slots = normalized_slots
-            self._slot_index = 0
-            self._remaining = 0
+            self._order_mode = order_mode
+            self._restart_round_locked()
+
+    # --- round / order helpers (call with the lock held) -------------------
+    def _restart_round_locked(self) -> None:
+        count = len(self._slots)
+        order = list(range(count))
+        if self._order_mode == self.ORDER_SHUFFLE and count > 1:
+            random.shuffle(order)
+            LOG.debug("combo attack: round order %s", order)
+        self._play_order = order
+        self._order_pos = 0
+        self._remaining = 0
+
+    def _current_slot_locked(self) -> ComboAttackSlot:
+        index = self._play_order[self._order_pos % len(self._play_order)]
+        return self._slots[index]
+
+    def _advance_locked(self) -> None:
+        """Move to the next run of this round; a finished round reshuffles."""
+
+        self._order_pos += 1
+        if self._order_pos >= len(self._play_order):
+            self._restart_round_locked()
 
     def peek_key(self, default_key: str) -> Optional[str]:
         """Return the current key without consuming its configured count."""
@@ -84,12 +135,12 @@ class ComboAttackPlan:
             if not self._enabled:
                 return default_key
             if self._remaining > 0:
-                return self._slots[self._slot_index].key
+                return self._current_slot_locked().key
             # A zero-count run is disabled for this pass.  Walk forward until
             # one run samples a positive count; if every run is zero, return
             # a safe idle beat without inventing an attack.
             for _ in range(len(self._slots)):
-                slot = self._slots[self._slot_index]
+                slot = self._current_slot_locked()
                 # Identical bounds are intentionally deterministic.
                 self._remaining = (
                     slot.minimum if slot.minimum == slot.maximum
@@ -97,7 +148,7 @@ class ComboAttackPlan:
                 )
                 if self._remaining > 0:
                     return slot.key
-                self._slot_index = (self._slot_index + 1) % len(self._slots)
+                self._advance_locked()
             return None
 
     def consume(self) -> None:
@@ -110,7 +161,7 @@ class ComboAttackPlan:
                 return
             self._remaining -= 1
             if self._remaining <= 0:
-                self._slot_index = (self._slot_index + 1) % len(self._slots)
+                self._advance_locked()
 
 
 __all__ = ["ComboAttackPlan", "ComboAttackSlot"]

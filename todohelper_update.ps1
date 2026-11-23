@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Persistent MoonEclipse restart and ZIP-update helper.
+    Persistent HoneyChat restart and ZIP-update helper.
 
 .DESCRIPTION
     This script ships with every package.  The running application invokes it
@@ -35,7 +35,7 @@ function Get-RunningAssistantIds([string]$installRoot) {
     # Local\TodoHelper.Singleton.v1, so the freshly started instance hit the
     # singleton guard and exited silently ("restart failed", 1.3.33/1.3.34).
     $ids = @()
-    foreach ($name in @("MoonEclipse", "TodoHelper", "MapleAssistant")) {
+    foreach ($name in @("HoneyChat", "TodoHelper", "MapleAssistant")) {
         $ids += @(Get-Process -Name $name -ErrorAction SilentlyContinue |
             ForEach-Object { [int]$_.Id })
     }
@@ -86,7 +86,7 @@ function Wait-ForTarget([int]$targetProcessId, [string]$installRoot) {
         if (-not (Get-Process -Id $targetProcessId -ErrorAction SilentlyContinue)) { return }
         Start-Sleep -Milliseconds 100
     }
-    throw "Timed out waiting for MoonEclipse to exit."
+    throw "Timed out waiting for HoneyChat to exit."
 }
 
 function Wait-ForNoAssistants([string]$installRoot, [int]$seconds = 10) {
@@ -106,12 +106,12 @@ function Show-OperatorMessage([string]$message) {
     Write-UpdateLog "MESSAGE: $message"
     try {
         $shell = New-Object -ComObject WScript.Shell
-        [void]$shell.Popup($message, 20, "MoonEclipse update", 48)
+        [void]$shell.Popup($message, 20, "HoneyChat update", 48)
     } catch {
         try {
             Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
             [System.Windows.Forms.MessageBox]::Show(
-                $message, "MoonEclipse update", 0, 16) | Out-Null
+                $message, "HoneyChat update", 0, 16) | Out-Null
         } catch {
             # No interactive desktop: the log is the only channel left.
             Write-UpdateLog "MESSAGE (no window): $message"
@@ -124,14 +124,14 @@ function Find-PackageRoot([string]$stage, [string]$format) {
         ForEach-Object { $_.Directory } |
         Where-Object {
             if ($format -eq "frozen") {
-                (Test-Path (Join-Path $_ "MoonEclipse.exe")) -or
+                (Test-Path (Join-Path $_ "HoneyChat.exe")) -or
                 (Test-Path (Join-Path $_ "TodoHelper.exe")) -or
                 (Test-Path (Join-Path $_ "MapleAssistant.exe"))
             } else {
                 Test-Path (Join-Path $_ "assistant.py")
             }
         })
-    if ($candidates.Count -ne 1) { throw "Update ZIP has no unambiguous compatible MoonEclipse package." }
+    if ($candidates.Count -ne 1) { throw "Update ZIP has no unambiguous compatible HoneyChat package." }
     return $candidates[0].FullName
 }
 
@@ -289,7 +289,7 @@ function Install-ImportedConfig([string]$sourcePath, [string]$destinationRoot) {
         for ($i = 0; $i -lt 150; $i++) {
             try {
                 # File.Replace preserves the all-or-nothing handoff when the
-                # destination already exists.  The old MoonEclipse process was
+                # destination already exists.  The old HoneyChat process was
                 # waited out above, so this retry only covers a short-lived
                 # external handle such as antivirus indexing.
                 if (Test-Path -LiteralPath $target -PathType Leaf) {
@@ -346,7 +346,7 @@ try {
     }
 } catch {
     Write-UpdateLog "FAILED: $($_.Exception.Message)"
-    Show-OperatorMessage ("MoonEclipse did not exit, so the update was not installed." + [Environment]::NewLine +
+    Show-OperatorMessage ("HoneyChat did not exit, so the update was not installed." + [Environment]::NewLine +
         "Close the assistant and click the update icon again, or unpack the package by hand.")
     exit 1
 }
@@ -515,7 +515,7 @@ function Start-Assistant([string]$installRoot) {
             }
         }
     }
-    foreach ($name in @("MoonEclipse.exe", "TodoHelper.exe", "MapleAssistant.exe")) {
+    foreach ($name in @("HoneyChat.exe", "TodoHelper.exe", "MapleAssistant.exe")) {
         $candidate = Join-Path $installRoot $name
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
         try {
@@ -559,7 +559,7 @@ function Start-Assistant([string]$installRoot) {
 function Test-AssistantAlive([string]$installRoot, [int]$startedPid, [int]$seconds = 8) {
     # The old check scanned process NAMES once after 8 s and reported a false
     # negative even while the operator's own instance was alive (21:57:00 log:
-    # "no MoonEclipse process" while pid 19496 had just started a helper).  Judge
+    # "no HoneyChat process" while pid 19496 had just started a helper).  Judge
     # by the process this helper created, and accept ANY assistant process that
     # started after the helper did.
     #
@@ -581,7 +581,7 @@ function Test-AssistantAlive([string]$installRoot, [int]$startedPid, [int]$secon
             }
         }
         if ($tracked -eq 0) {
-            foreach ($name in @("MoonEclipse", "TodoHelper", "MapleAssistant")) {
+            foreach ($name in @("HoneyChat", "TodoHelper", "MapleAssistant")) {
                 $candidate = $null
                 try {
                     $candidate = Get-Process -Name $name -ErrorAction SilentlyContinue |
@@ -599,8 +599,8 @@ function Test-AssistantAlive([string]$installRoot, [int]$startedPid, [int]$secon
 $startedPid = Start-Assistant $root
 if ($startedPid -eq 0) {
     Write-UpdateLog "FAILED: no launcher could be started"
-    Show-OperatorMessage ("MoonEclipse was not restarted: no usable launcher was found in " + $root + "." + [Environment]::NewLine +
-        "Start MoonEclipse.exe from that folder and send update-helper.log to the developer.")
+    Show-OperatorMessage ("HoneyChat was not restarted: no usable launcher was found in " + $root + "." + [Environment]::NewLine +
+        "Start HoneyChat.exe from that folder and send update-helper.log to the developer.")
 } elseif (-not (Test-AssistantAlive $root $startedPid 8)) {
     # The single-instance mutex or a startup failure can kill the fresh instance
     # within a second, which used to be the end of it.  Retry through the same
@@ -612,9 +612,9 @@ if ($startedPid -eq 0) {
         Write-UpdateLog "restart confirmed after retry: pid=$retryPid"
         $startedPid = $retryPid
     } else {
-        Write-UpdateLog ("WARNING: no MoonEclipse process after the retry (UAC declined, or the new install cannot start); " +
+        Write-UpdateLog ("WARNING: no HoneyChat process after the retry (UAC declined, or the new install cannot start); " +
             "start it by hand with 启动助手.bat")
-        Show-OperatorMessage ("MoonEclipse was not restarted automatically." + [Environment]::NewLine +
+        Show-OperatorMessage ("HoneyChat was not restarted automatically." + [Environment]::NewLine +
             "Start it with 启动助手.bat and send update-helper.log to the developer.")
     }
 } else {

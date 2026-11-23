@@ -494,7 +494,7 @@ def _default_user_root(package_root: Path) -> Path:
     under ``app``.
     """
 
-    configured = os.environ.get("MOONECLIPSE_CONFIG_DIR")
+    configured = os.environ.get("HONEYCHAT_CONFIG_DIR")
     if configured:
         return Path(configured)
     for candidate in (package_root / "助手配置", package_root.parent / "助手配置"):

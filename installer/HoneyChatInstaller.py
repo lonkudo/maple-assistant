@@ -1,4 +1,4 @@
-"""Standalone MoonEclipse installer and updater.
+"""Standalone HoneyChat installer and updater.
 
 The release archive is published to a netdisk share; this window downloads that
 one archive and unpacks the whole of it into the selected folder, keeping the
@@ -82,12 +82,12 @@ except Exception:  # pragma: no cover - reported when a download is attempted
     parse_release = None  # type: ignore[assignment]
 
 
-POINTER_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "MoonEclipseInstaller"
+POINTER_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "HoneyChatInstaller"
 POINTER_FILE = POINTER_DIR / "last-install.json"
 CONFIG_DIRECTORY = "助手配置"
 # A protected package carries this executable and its own Python runtime, so it
 # needs neither a .venv nor 安装.bat.
-PROTECTED_EXECUTABLE = "MoonEclipse.exe"
+PROTECTED_EXECUTABLE = "HoneyChat.exe"
 MAX_DOWNLOAD_WORKERS = 8
 # Share links the operator can drop beside the installer, so a manual install
 # works even when the activation server cannot be reached:
@@ -95,7 +95,7 @@ MAX_DOWNLOAD_WORKERS = 8
 # by the activation server (see ``_activate``).
 MIRRORS_FILE = "installer_mirrors.json"
 # Folder created on the Desktop for a first install.
-DEFAULT_FOLDER_NAME = "MoonEclipse"
+DEFAULT_FOLDER_NAME = "HoneyChat"
 # The bar is the download and nothing else: it fills from real socket bytes, and
 # the phases after it (extraction, verification, the move) report their real
 # counts in the status text without moving it.  A bar that slid on during
@@ -184,7 +184,7 @@ def _desktop_directory() -> Path:
     ``Path.home() / "Desktop"`` is wrong often enough to matter: OneDrive
     redirects the folder to ``.../OneDrive/Desktop`` and a localized Windows
     names it 桌面.  Returning the profile root when both lookups failed used to
-    install the whole app into ``C:\\Users\\<user>\\MoonEclipse``.
+    install the whole app into ``C:\\Users\\<user>\\HoneyChat``.
     """
 
     for candidate in _desktop_candidates():
@@ -332,14 +332,14 @@ def _profile_search_dirs(root: Path) -> list[Path]:
     """Every folder a licensed profile may live in, the correct one first.
 
     The CORRECT place is the selected root's ``助手配置``: the launcher sets
-    ``MOONECLIPSE_CONFIG_DIR=<selected>\\助手配置`` and the app reads its
+    ``HONEYCHAT_CONFIG_DIR=<selected>\\助手配置`` and the app reads its
     entitlement from there.  Older installations are searched too, because the
     operator's activated copies were created by both of them:
 
     * ``<selected>\\app\\助手配置`` - packages up to v1.2.284 kept everything in
       ``app\\``;
     * ``<parent of selected>\\助手配置`` - a ZIP-extracted package (e.g.
-      ``Desktop\\MoonEclipse-release-1.2.274(2)``) has no ``助手配置`` of its own,
+      ``Desktop\\HoneyChat-release-1.2.274(2)``) has no ``助手配置`` of its own,
       so the app's ``package_root.parent / 助手配置`` fallback made it read and
       activate into ``Desktop\\助手配置``.
 
@@ -434,11 +434,11 @@ def _migrate_legacy_install(root: Path) -> None:
 
     The selected root is the folder the operator picks now, and the app reads its
     configuration and entitlement from ``<selected>\\助手配置``
-    (``MOONECLIPSE_CONFIG_DIR``).  Older installations kept it elsewhere, so
+    (``HONEYCHAT_CONFIG_DIR``).  Older installations kept it elsewhere, so
     every file of a legacy ``助手配置`` (``auth.json``, ``user_config.json``,
     saved maps) is copied into the root's ``助手配置``; an existing file is never
     overwritten.  The legacy folder may be ``<selected>\\app\\助手配置`` or, for
-    a ZIP-extracted package like ``Desktop\\MoonEclipse-release-1.2.274(2)``, the
+    a ZIP-extracted package like ``Desktop\\HoneyChat-release-1.2.274(2)``, the
     shared ``<parent>\\助手配置`` the old app fell back to.
 
     Nothing is shared away: a copy found one level up is never deleted (the
@@ -645,7 +645,7 @@ def _looks_like_install(folder: Path) -> bool:
         has_version = (folder / "VERSION").is_file()
         has_entry = any(
             (folder / name).is_file()
-            for name in (PROTECTED_EXECUTABLE, "MoonEclipse.exe", "TodoHelper.exe",
+            for name in (PROTECTED_EXECUTABLE, "HoneyChat.exe", "TodoHelper.exe",
                          "assistant.py")
         )
         return has_version and has_entry
@@ -660,7 +660,7 @@ def _other_installs_on_this_machine(exclude_root: Path | None = None) -> list[tu
 
     * the installer's OWN folder chain (the exe directory, its parent, the current
       directory and their parents) - the installer is very often run from inside
-      an activated copy, e.g. ``<install>\\release\\MoonEclipseInstaller.exe``, and
+      an activated copy, e.g. ``<install>\\release\\HoneyChatInstaller.exe``, and
       missing that made it ask for a code that then failed as expired;
     * the user's usual folders plus the immediate children of every drive, two
       levels deep, where a customer's second copy normally lands.
@@ -814,7 +814,7 @@ def _is_previous_install(root: Path) -> bool:
     There is no install marker file to look for: every update ships the complete
     package from the netdisk, so a folder is judged only by what it contains.  An
     installation created by unzipping a release ZIP - a folder like
-    ``Desktop\\MoonEclipse-release-1.2.274(2)`` - is a perfectly normal activated
+    ``Desktop\\HoneyChat-release-1.2.274(2)`` - is a perfectly normal activated
     installation.  Recognition therefore uses what an installation actually has:
 
     * the app executable or a ``VERSION`` file at the selected root;
@@ -1345,7 +1345,7 @@ def _lens_outline(
 
 
 def _version_from_name(name: str) -> str:
-    """``MoonEclipse-release-1.2.284.zip`` -> ``1.2.284``."""
+    """``HoneyChat-release-1.2.284.zip`` -> ``1.2.284``."""
 
     import re
 
@@ -1358,7 +1358,7 @@ def _version_from_name(name: str) -> str:
 # ``.venv\Scripts\pythonw.exe``), which is why the image PATH is the filter, not
 # the process name alone.
 _ASSISTANT_IMAGE_NAMES = frozenset({
-    "mooneclipse.exe", "todohelper.exe", "mapleassistant.exe",
+    "honeychat.exe", "mooneclipse.exe", "todohelper.exe", "mapleassistant.exe",
     "pythonw.exe", "python.exe",
 })
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -1542,7 +1542,7 @@ def _stop_running_instances(
         )
         raise RuntimeError(
             f"助手仍在运行，无法安装：{names}。" + "\n"
-            "请先关闭助手（右下角托盘/任务管理器结束 MoonEclipse），再重新安装；"
+            "请先关闭助手（右下角托盘/任务管理器结束 HoneyChat），再重新安装；"
             "若助手以管理员身份运行，安装程序也需要以管理员身份运行。"
         )
     logging.info(
@@ -1768,7 +1768,7 @@ def _start_first_install_setup(app_root: Path) -> bool:
 class InstallerWindow:
     def __init__(self) -> None:
         self.root = tk.Tk()
-        self.root.title("MoonEclipse 安装与更新")
+        self.root.title("HoneyChat 安装与更新")
         self.root.resizable(False, False)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.running = False
@@ -1808,12 +1808,12 @@ class InstallerWindow:
         self._stage_text = "准备就绪"
         self._phase_started: float | None = None
         # An existing install stays where it is; a first install defaults to
-        # Desktop\MoonEclipse.
+        # Desktop\HoneyChat.
         default_root = _pointer_root() or (_desktop_directory() / DEFAULT_FOLDER_NAME)
 
         outer = ttk.Frame(self.root, padding=18)
         outer.grid(sticky="nsew")
-        ttk.Label(outer, text="MoonEclipse", font=("Microsoft YaHei UI", 18, "bold")).grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(outer, text="HoneyChat", font=("Microsoft YaHei UI", 18, "bold")).grid(row=0, column=0, columnspan=3, sticky="w")
         ttk.Label(outer, text="安装位置").grid(row=2, column=0, sticky="w", pady=(16, 0))
         self.install_root = tk.StringVar(value=str(default_root))
         ttk.Entry(outer, textvariable=self.install_root, width=42).grid(row=2, column=1, sticky="ew", padx=(8, 6), pady=(16, 0))
@@ -1914,7 +1914,7 @@ class InstallerWindow:
         return answer["code"]
 
     def _choose_root(self) -> None:
-        chosen = filedialog.askdirectory(parent=self.root, title="选择 MoonEclipse 安装位置", initialdir=self.install_root.get() or str(Path.home()))
+        chosen = filedialog.askdirectory(parent=self.root, title="选择 HoneyChat 安装位置", initialdir=self.install_root.get() or str(Path.home()))
         if chosen:
             self.install_root.set(chosen)
 
@@ -2224,7 +2224,7 @@ class InstallerWindow:
                     "服务器没有提供该版本的下载地址；"
                     "请稍后重试，或在 installer_mirrors.json 中手动配置。"
                 )
-            archive_name = f"MoonEclipse-{entry.version}.zip"
+            archive_name = f"HoneyChat-{entry.version}.zip"
             if mode == "download":
                 self.events.put(("plan", (1, 1)))
                 archive = download_package(

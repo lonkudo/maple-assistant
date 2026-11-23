@@ -58,7 +58,7 @@ def _notify(message: str) -> None:
     try:
         import ctypes
 
-        ctypes.windll.user32.MessageBoxW(None, message, "MoonEclipse", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, message, "HoneyChat", 0x10)
     except Exception:
         pass
 
@@ -122,6 +122,9 @@ def _restart_probe() -> int:
             [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
             cwd=str(Path(__file__).parent),
             env=environment,
+            # A relaunch from a console interpreter would otherwise leave a
+            # second black window on the desktop; the probe is invisible by design.
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         _write_error(f"Assistant could not be restarted after repair: {exc!r}")

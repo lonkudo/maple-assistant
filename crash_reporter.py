@@ -257,7 +257,7 @@ def enable_local_dumps(root: Path | None = None) -> bool:
         dump_dir.mkdir(parents=True, exist_ok=True)
         images = {Path(sys.executable).name or ""}
         images.discard("")
-        images.update({"MoonEclipse.exe", "TodoHelper.exe"})
+        images.update({"HoneyChat.exe", "TodoHelper.exe"})
         base = (
             r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\\"
         )

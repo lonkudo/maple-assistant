@@ -1,4 +1,4 @@
-# TodoHelper Architecture
+# HoneyChat Architecture
 
 ## Design goals
 
@@ -58,7 +58,7 @@ The coordinator is intentionally the only place where a capture source, a worker
 
 ### Startup hint and launch timing (v1.3.51)
 
-A hidden, elevated launch (`.bat` → `launch_assistant.vbs` → `MoonEclipse.exe` →
+A hidden, elevated launch (`.bat` → `launch_assistant.vbs` → `HoneyChat.exe` →
 `startup_probe.py` → `assistant.main`) shows nothing until the dashboard exists,
 so `startup_splash.py` draws a small rounded card in the top-left corner of the
 primary screen for that interval: background `#f3f3f3`, centred text
@@ -604,13 +604,18 @@ the selected 朝向 by `STATIONARY_ATTACK_FACING_ZONE_SHIFT` (0.0075), with each
 forced to be at least one marker column wide. Corrections always target the exact
 anchor, and `_stationary_facing_turn_x()` snaps the opposite-side turn point to at
 least 1.05 columns from it, so a turn point can never sit between two columns and
-be unreachable. **范围桩** widens the half-window to `STATIONARY_ATTACK_BLUR_ZONE`
-(0.03) and lets a leg that genuinely needs a walk draw one offset goal within
-±`STATIONARY_ATTACK_BLUR_ZONE × STATIONARY_ATTACK_BLUR_TARGET_JITTER` (0.03) of
-the anchor, kept until the marker is accepted; the window's centre stays the
-anchor, because centring it on the offset goal made the settled verdict random
-from frame to frame (the 14:16 log drew 15 targets in 4 s while the marker sat
-still).
+be unreachable. **范围桩** widens the half-window to `stationary_blur_zone` - an INSTANCE value,
+seeded from `STATIONARY_ATTACK_BLUR_ZONE` (0.045) and changed by
+`set_stationary_blur_zone()`, which clamps to
+`STATIONARY_ATTACK_BLUR_ZONE_MIN`..`_MAX` (0.015..0.200) and drops the pending
+per-leg goal.  The panel's `范围` field edits exactly that value (it displays
+thousandths: 15..200 in steps of 5) and imports the same bounds, so the UI can
+never offer a width the worker would refuse.  A leg that genuinely needs a walk
+draws one offset goal within
+±`stationary_blur_zone × STATIONARY_ATTACK_BLUR_TARGET_JITTER` of the anchor,
+kept until the marker is accepted; the window's centre stays the anchor, because
+centring it on the offset goal made the settled verdict random from frame to
+frame (the 14:16 log drew 15 targets in 4 s while the marker sat still).
 
 **The Y side is a bounded episode.** With X settled,
 `_stationary_y_recovery_decision()` compares the anchor row with the marker row: a
@@ -666,6 +671,16 @@ potions and 小碎步 keep running during it. Raising the shared motion event fo
 stopped all of them for the whole delay.
 
 ### Input, focus, and motion arbitration
+
+**`EnumCycleControl` is the panel's enum.** An enumerated setting is one compact
+cell whose text is the active option: LEFT click advances, RIGHT click goes back
+(wrap-around, the wheel does the same), and the cell uses the same
+`NumericValue.TLabel` family as the numeric cells, so a row of settings steps the
+same way whichever kind of value it edits.  There is deliberately no drop-down
+and no row of radio buttons: the option text is the caption, and the cell is
+sized to the longest option so stepping never reflows the row.  组合攻击 uses it
+for 顺序 / 乱序.
+
 
 `status_worker.py` supplies the target-window selection and key-sending abstraction. It tracks key ownership so a key is released only when its final owner is finished.
 
@@ -929,7 +944,7 @@ event for 10 s (`EVENT_COALESCE_SECONDS`) to protect the robot's 20-per-minute
 quota, and reports one short state (`未设置` / `已设置，未开启` / `已开启` /
 `已发送(掉线)` / `失败 - …`) that the UI reads through `status_text()`.
 `send_dingtalk_text` posts direct first and once through the system proxy, always
-prepends `DINGTALK_KEYWORD = "MoonEclipse"`, and maps the answers that matter
+prepends `DINGTALK_KEYWORD = "HoneyChat"`, and maps the answers that matter
 (`310000` keyword/sign, `130101` rate limit, `300001`/`300005` token, `555
 webhook not found` for an unpublished 连接器 flow).
 
@@ -1054,7 +1069,7 @@ still fit.
 row is the master switch for it, the `钉钉消息` button stores the group robot's
 webhook, and `dingtalk_notifier.py` delivers the push on its own short-lived
 thread (`send_in_background`) so a slow or unreachable robot can never stall the
-UI or a gameplay worker. Every message starts with the `MoonEclipse` keyword
+UI or a gameplay worker. Every message starts with the `HoneyChat` keyword
 (DingTalk rejects a robot message without it, `errcode 310000`) followed by the
 device name, the event and the time, which is what lets a group message be traced
 to the machine that sent it. A normal left click on **设备名称** opens a set/clear
@@ -1146,7 +1161,7 @@ their ordinary lifecycle logging.
 | `assistant-launch-status.log` | `startup_probe.py` | Launcher milestones: probe reached, repair started/finished, normal exit. |
 | `teach-assets/` | UI teaching viewer | Shipped JPG pages, loaded one at a time in natural filename order; copied unchanged into both packages. |
 | `update_info.json` | `update_core` | Cached 更新说明 for a released version this installation has not installed yet: version, notes, link, `fetched_at`. Written once per announced version, deleted by the build that matches it. |
-| `update/` | `update_core` | Staging folder for the update archive (`MoonEclipse-<version>.zip`); the shipped helper consumes and deletes the ZIP after installing it. |
+| `update/` | `update_core` | Staging folder for the update archive (`HoneyChat-<version>.zip`); the shipped helper consumes and deletes the ZIP after installing it. |
 | `autolie_api/` | Vendor | Reference protocol implementation; read-only. |
 
 Atomic file replacement is used for runtime state where possible. A permission failure while writing a runtime file must be reported and must not leave held input active.
@@ -1173,11 +1188,11 @@ by name.
 ### Licensed profile resolution (v1.2.290)
 
 The signed entitlement lives in the **selected install root's** `助手配置`
-(`auth.json`), because the launcher writes `MOONECLIPSE_CONFIG_DIR=<selected>\助手配置`
+(`auth.json`), because the launcher writes `HONEYCHAT_CONFIG_DIR=<selected>\助手配置`
 and `licensing._recording_config_root()` honours it. An installation activated by
 an older build keeps it elsewhere: a build that ran straight out of `app\` uses
 `<selected>\app\助手配置`, and a package unzipped into its own folder (no
-`助手配置` of its own, e.g. `MoonEclipse-release-1.2.274(2)`) made the app fall
+`助手配置` of its own, e.g. `HoneyChat-release-1.2.274(2)`) made the app fall
 back to `<parent>\助手配置`. The separate installer therefore:
 
 - searches all three folders (`_profile_search_dirs`) and accepts any document;
@@ -1224,7 +1239,7 @@ the library copy untouched.
 **The installation authorizes itself (v1.3.16).** `/api/v1/installer/session` only proves
 the code so the download may start; it binds nothing and returns no entitlement, which is
 why a freshly installed copy used to open unlicensed. After the extraction and the legacy
-cleanup, `installer/MoonEclipseInstaller.py` calls `authorize_installation()`:
+cleanup, `installer/HoneyChatInstaller.py` calls `authorize_installation()`:
 `_acquire_entitlement()` posts `/api/v1/activate` with the same
 `{fingerprint, components}` identity, `_write_entitlement()` writes the signed document to
 `<install root>/auth.json` exactly like `licensing._persist_document` (atomic replace,
@@ -1288,7 +1303,7 @@ close that gap:
 
 1. `update_core.verify_archive_layout` refuses an archive whose package root (the
    folder holding `VERSION`) carries no entry point for THIS installation -
-   `ARCHIVE_ENTRY_POINTS[frozen] = MoonEclipse.exe`, `…[source] = assistant.py` -
+   `ARCHIVE_ENTRY_POINTS[frozen] = HoneyChat.exe`, `…[source] = assistant.py` -
    and it runs in `apply_staged_update` *before* the app closes, so the refusal is
    a message instead of a dead installation.
 2. `update_core.extract_package_helper` extracts `todohelper_update.ps1` from the
@@ -1297,7 +1312,7 @@ close that gap:
    own helper performs this update.
 3. `todohelper_update.ps1` never leaves the operator without an app: a failed
    install is caught (`INSTALL FAILED (current installation kept, restarting
-   anyway)`), the restart is always attempted - `MoonEclipse.exe` first (no UAC
+   anyway)`), the restart is always attempted - `HoneyChat.exe` first (no UAC
    prompt, the helper already runs at the assistant's integrity level), then
    `launch_assistant.vbs`, then `start_assistant.bat` - the exit wait is two
    minutes, the launcher choice and the new PID are logged, and the copy skips
@@ -1312,7 +1327,7 @@ copy exited **silently** because that instance still held
 with nothing on screen). The helper therefore:
 
 - enumerates every assistant instance, not just the one that asked:
-  `Get-RunningAssistantIds()` scans the `MoonEclipse` / `TodoHelper` /
+  `Get-RunningAssistantIds()` scans the `HoneyChat` / `TodoHelper` /
   `MapleAssistant` process names plus the `pythonw.exe`/`python.exe` command lines
   that run `startup_probe.py` under the install root (CIM, because a
   `Get-Process` object has no command line);
@@ -1325,7 +1340,7 @@ with nothing on screen). The helper therefore:
 - starts through `Start-Assistant()` with `-PassThru` and records the PID of the
   process it actually created, then judges that PID in `Test-AssistantAlive()`
   instead of scanning names once after 8 s (that scan reported
-  `no MoonEclipse process` at 21:57 while pid 19496 was alive);
+  `no HoneyChat process` at 21:57 while pid 19496 was alive);
 - retries the launch through the same chain once when the first instance dies, and
   only then reports a failure — through `Show-OperatorMessage()`, which logs the
   sentence and shows a WScript `Popup` with a 20 s timeout, because a blocking
@@ -1584,14 +1599,14 @@ one is the per-process working set over time, plus which feature was running.
 Three surfaces come out of this repository, and all must behave the same way for
 the operator:
 
-- `release/MoonEclipseInstaller.exe` - the separate bootstrap installer built by
+- `release/HoneyChatInstaller.exe` - the separate bootstrap installer built by
   `installer/build_installer.ps1` (`--windows-console-mode=disable`). It is never
   part of an app update manifest. It keeps no activation field in its window, and
   the licensed profile rules above decide whether it authenticates silently. From
   `v1.2.292` it carries no download address: `build_installer.ps1` ships the same
   `update_core.py` + `lanzou_source.py` the app uses and the link comes from the
   activation server.
-- `release/MoonEclipse-<version>.zip` — the normal package: Python sources
+- `release/HoneyChat-<version>.zip` — the normal package: Python sources
   plus data, installed into `.venv` by `安装.bat`. `startup_probe.py` owns its
   hidden-launch failure path: it records the traceback to
   `assistant-launch-error.log`/`error.log`, and when the failure is a
@@ -1599,9 +1614,9 @@ the operator:
   restarts the assistant in a fresh process (guarded by an environment flag, so
   it cannot loop). A missing local module is a damaged package, not an
   installable requirement, and is only reported.
-- `release/MoonEclipse-release-<version>.zip` — the standalone package built
+- `release/HoneyChat-release-<version>.zip` — the standalone package built
   by `build_protected_release.ps1`: the same staged layout with the Python
-  sources compiled by Nuitka into `MoonEclipse.exe`. It contains no source,
+  sources compiled by Nuitka into `HoneyChat.exe`. It contains no source,
   so `安装.bat` is absent and its launcher is generated from code points rather
   than Chinese literals.
 
@@ -1646,7 +1661,7 @@ file or a developer stays English so a traceback keeps its searchable wording.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\release_now.ps1 -SkipTests
 ```
 
-The script creates the `release/MoonEclipse-<version>.zip` package and removes
+The script creates the `release/HoneyChat-<version>.zip` package and removes
 the prior ZIP. The standalone package is built from that staged package
 afterwards with the same version:
 
@@ -1654,7 +1669,7 @@ afterwards with the same version:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_protected_release.ps1 -Version X.Y.Z
 ```
 
-The order matters: `release_now.ps1` prunes `MoonEclipse-*.zip`, which also
+The order matters: `release_now.ps1` prunes `HoneyChat-*.zip`, which also
 matches the standalone package name. Field runs are the normal verification
 path. Do not run broad unit-test suites unless the operator specifically requests
 them.
@@ -1740,6 +1755,33 @@ returned `RoiGeometry` keeps its meaning: the answer is read in the 372×248 spa
 mapped through the crop, and a resize to 745×496 does not change that because
 `745/372 = 2.0027` and `496/248 = 2` (`scale_x = content_w / 372`).
 
+### Lie-pass frame rate: 7 fps local, 5 fps cloud (v1.3.73)
+
+`frame_standard` is the vendor's declared cadence and its contract is the integer
+range 3..7 (`POST /v1/session`), so a 本地测谎 pass asks for **7** while a 云端测谎
+pass stays at **5**: `assistant.LOCAL_LIE_FEED_FPS` / `CLOUD_LIE_FEED_FPS` feed
+`ApiLieTestWorker(fps=...)`, and everything the pass does with that number is
+derived from it - the send interval (`1/fps`), `frame_interval_sec`, the
+`feed_frames = round(active_seconds × fps)` budget and the `frame_standard` in the
+session request (`local_lie_backend` clamps to 3..7 as a second line of defence).
+`Rtf1BurstSession` keeps one in-flight window per standard
+(`IN_FLIGHT_LIMITS = {3: 2, 4: 3, 5: 3, 6: 4, 7: 4}`), so a faster standard gets a
+wider window rather than a longer queue.
+
+The frames themselves come from the SHARED capture bus, so the rate must be real:
+the pass raises `lie_capture_event` on start (which makes
+`CaptureWorker.active_interval()` return `lie_interval`) and clears it on stop,
+and `make_api_auto_lie_worker()` calls `capture_worker.set_lie_interval()`
+before each pass - `1/7 s` for local, the ordinary `args.interval` for cloud - and
+again on stop, so the boost is scoped to one pass and the 0.20 s cadence returns
+by itself.  Two invariants keep that safe: `set_lie_interval()` can only make the
+capture FASTER than normal (`min(value, self.interval)`), and no frame-counted
+logic can be mis-timed by it - a pass pauses patrol, and the stall probe, the
+climb watchdog and the layer confirmations all return early while
+`patrol_enabled` is false.  The HUD crop keeps its own wall-clock
+`status_capture_interval` (0.20 s) gate, so only the full-client capture rate
+changes during the boost.
+
 ### `local_lie_service.py` — lifecycle and activation
 
 * discovery: `CT_Lie3_KR_partner_api_DML\` next to the program files. The binary is
@@ -1816,7 +1858,7 @@ anything is ever killed:
   an executable that is not this program. The old third candidate was the install root,
   and `BINARY_PATTERNS` ends with `*.exe` — so a package that did not ship the vendor
   folder (`release_now.ps1` need not ship it) made the assistant's own
-  `MoonEclipse.exe` the "service binary", and a start attempt launched a second copy of
+  `HoneyChat.exe` the "service binary", and a start attempt launched a second copy of
   the assistant;
 * `_own_image_names()` (the frozen exe names, the source interpreter names, and
   `sys.executable`) is subtracted in `_binary_names()` and `_service_pids()`, and
@@ -1843,6 +1885,20 @@ anything is ever killed:
   collides on 8765 (the vendor binary is single-instance), and the closing log line
   reports `folder=…, pids=…, this pid=…` so the next field log is self-explanatory.
 
+### Console windows never appear (v1.3.73)
+
+The assistant is a GUI program whose helpers are console programs (Tesseract for
+Chinese OCR, `tasklist`/`taskkill`, the PowerShell CIM reads behind the device
+fingerprint, the update helper, the startup probe).  Every spawn therefore passes
+`CREATE_NO_WINDOW`, and `console_hide.apply_console_policy()` runs early in
+`main()`: it hides the console inherited from a launcher (`GetConsoleWindow` +
+`SW_HIDE`) and then sweeps visible console windows (`ConsoleWindowClass` /
+`PseudoConsoleWindow`) whose owning process command line names this installation -
+an unrelated `cmd` window is never touched.  `HONEYCHAT_KEEP_CONSOLE=1` (also
+accepted under its old name `MOONECLIPSE_KEEP_CONSOLE`) disables the whole
+policy, and the diagnostic launchers 诊断启动.bat / diagnose_start.bat set it, so
+their window still stays up to show a startup error.
+
 ### Single-instance ownership and takeover (v1.3.63)
 
 `instance_state.py` is the only writer of `work\instance.json` (pid, exe, root,
@@ -1864,7 +1920,7 @@ from the process itself, never from a prompt:
   takeover terminates the stalled pid and writes one line to `work\single-instance.log`
   with no prompt at all; a duplicate launch that is NOT a takeover exits with its own
   line and, because the hidden launcher has no console to print into, one explanatory
-  `MessageBoxW` (`MoonEclipse 已经在运行。…`), which is what an update restart used to
+  `MessageBoxW` (`HoneyChat 已经在运行。…`), which is what an update restart used to
   look like.
 
 Every ctypes prototype this module uses is declared with explicit `argtypes`/`restype`

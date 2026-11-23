@@ -40,14 +40,18 @@ RELEASE_INFO_TIMEOUT = 20.0
 # The last mirror is never cut, because a slow install beats no install.
 MIRROR_MIN_RATE_BPS = 1536 * 1024
 UPDATE_DIRECTORY = "update"
-ARCHIVE_PREFIX = "MoonEclipse"
+ARCHIVE_PREFIX = "HoneyChat"
 # Abandoned partial downloads must not look like a usable archive later.
 ARCHIVE_SUFFIX = ".zip"
 _DOWNLOAD_PARTS = 8
 # The entry point a release ZIP must carry next to its VERSION for the install
 # it replaces.  ``runtime_paths.package_format`` decides which one applies.
+# The legacy exe names are accepted so an installation predating the HoneyChat
+# rename can still install a current package (and vice versa).
 ARCHIVE_ENTRY_POINTS = {
-    "frozen": ("MoonEclipse.exe", "TodoHelper.exe", "MapleAssistant.exe"),
+    "frozen": (
+        "HoneyChat.exe", "MoonEclipse.exe", "TodoHelper.exe", "MapleAssistant.exe",
+    ),
     "source": ("assistant.py",),
 }
 # The post-exit install/restart helper every package ships at its root.
@@ -346,14 +350,14 @@ def verify_archive_layout(archive: Path, fmt: str) -> None:
         return
     if archive_entry_point(archive, fmt) is not None:
         return
-    expected = ("MoonEclipse.exe (免安装版)" if fmt == "frozen"
+    expected = ("HoneyChat.exe (免安装版)" if fmt == "frozen"
                 else "assistant.py (源码版)")
     offered = ("assistant.py (源码版)" if fmt == "frozen"
-               else "MoonEclipse.exe (免安装版)")
+               else "HoneyChat.exe (免安装版)")
     raise UpdateCoreError(
         f"下载的安装包与当前安装不匹配：当前需要 {expected} 的发布包，"
         f"这个包是 {offered}。请让服务器 更新链接 指向 "
-        f"{'MoonEclipse-release-*.zip' if fmt == 'frozen' else 'MoonEclipse-<版本>.zip'}。"
+        f"{'HoneyChat-release-*.zip' if fmt == 'frozen' else 'HoneyChat-<版本>.zip'}。"
     )
 
 
@@ -578,7 +582,7 @@ def download_to_library(
 ) -> Path:
     """Download *release* into ``<root>\\版本`` and verify it; return its path.
 
-    The honest name is used (``MoonEclipse-1.3.49.zip``) instead of the staging
+    The honest name is used (``HoneyChat-1.3.49.zip``) instead of the staging
     folder's ``package.zip``: this file is meant to be recognised, re-used and
     kept by the operator.
     """

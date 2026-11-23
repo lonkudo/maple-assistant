@@ -105,7 +105,7 @@ STATUS_CAPTURE_HEIGHT = 40
 STATUS_CAPTURE_CENTER_OFFSET = 37  # info-bar centre, ref px right of centre
 # Keep the original mutex identity after the product rename.  An in-place
 # update must not let an already-running TodoHelper instance and its
-# MoonEclipse replacement automate the same game window simultaneously.
+# HoneyChat replacement automate the same game window simultaneously.
 SINGLE_INSTANCE_MUTEX_NAME = "Local\\TodoHelper.Singleton.v1"
 # Status-bar widths are FIXED PIXEL values measured on the real client:
 # with the updated UI every bar (HP/MP/EXP) is ~130 px wide at the 1080x768
@@ -326,7 +326,11 @@ def _assistant_instance_pids() -> list[int]:
             if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
                 while True:
                     image = str(entry.szExeFile).casefold()
-                    if image.startswith(("mooneclipse", "todohelper", "mapleassistant")):
+                    # "honeychat" is the current image name; the older ones stay so
+                    # an installation that predates the rename is still recognised.
+                    if image.startswith(
+                        ("honeychat", "mooneclipse", "todohelper", "mapleassistant")
+                    ):
                         pid = int(entry.th32ProcessID)
                         if pid != os.getpid():
                             pids.append(pid)
@@ -363,7 +367,7 @@ def _acquire_single_instance_mutex(
         # Treat access denied as proof that the singleton already exists.
         if error_code == 5:
             return None
-        raise OSError(error_code, "could not create MoonEclipse singleton mutex")
+        raise OSError(error_code, "could not create HoneyChat singleton mutex")
     if error_code == 183:  # ERROR_ALREADY_EXISTS
         kernel32.CloseHandle(handle)
         return None
@@ -398,7 +402,7 @@ def _force_exit_if_a_thread_is_stuck() -> None:
     the game-window capture to finish.  When that capture is stuck inside a Win32
     call (hung or minimised game window) the interpreter waits for it forever: the
     dashboard is gone, every worker was told to stop, the operator saw the app
-    close - yet ``MoonEclipse.exe`` stays in Task Manager holding the
+    close - yet ``HoneyChat.exe`` stays in Task Manager holding the
     single-instance mutex, so the next launch silently exits and reminds of
     nothing.  The operator reads that as "it was not killed".  Everything is
     flushed by the time this runs (log writers closed, mutex released), so
@@ -431,8 +435,8 @@ def _show_already_running_notice() -> None:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.MessageBoxW(
             None,
-            "MoonEclipse 已经在运行。\n\n请在任务栏中找到现有窗口；如需重启，请先关闭它。",
-            "MoonEclipse",
+            "HoneyChat 已经在运行。\n\n请在任务栏中找到现有窗口；如需重启，请先关闭它。",
+            "HoneyChat",
             0x00000040,  # MB_ICONINFORMATION
         )
     except Exception:
@@ -557,6 +561,14 @@ def _capture_focused_game_frame(
     return capture_now()
 
 
+# 本地测谎 is fed at 7 fps (the vendor's frame_standard maximum) while a pass runs
+# and the shared capture is boosted to match; the pass then drops back to the
+# normal 5 fps source.  The cloud path stays at 5 fps on purpose: its WebSocket
+# service has no 3..7 contract, and nothing about it should change.
+LOCAL_LIE_FEED_FPS = 7.0
+CLOUD_LIE_FEED_FPS = 5.0
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Modular MapleStory screen assistant")
     parser.add_argument("--window-title", default="冒险岛怀旧服")
@@ -610,7 +622,7 @@ def _recording_log_header(
     except (TypeError, ValueError):
         body = repr(recording)
     return (
-        "# ===== MoonEclipse log =====\n"
+        "# ===== HoneyChat log =====\n"
         f"# started  {stamp}\n"
         f"# version  {version}\n"
         f"# mode     {run_mode.describe()}\n"
@@ -777,6 +789,18 @@ def main() -> int:
             startup_splash.show()
         except Exception:  # noqa: BLE001 - the hint is cosmetic
             pass
+    # No command windows on the desktop: hide the console this launch inherited
+    # from its launcher and sweep the ones an earlier build or a helper left
+    # behind (``HONEYCHAT_KEEP_CONSOLE=1`` keeps the diagnostic console).
+    # Every spawn in the app also passes CREATE_NO_WINDOW, so nothing new appears.
+    try:
+        import console_hide
+
+        console_hide.apply_console_policy()
+    except Exception:  # noqa: BLE001 - a console window is never worth a failed start
+        logging.getLogger(__name__).debug(
+            "console window policy could not be applied", exc_info=True,
+        )
     args = parse_args()
     _clear_previous_log_files()
     # Armed right after the cleanup (which deliberately keeps crash_report.log)
@@ -865,7 +889,7 @@ def main() -> int:
         except (TypeError, ValueError):
             text_body = ""
         header = (
-            "# ===== MoonEclipse log =====\n"
+            "# ===== HoneyChat log =====\n"
             f"# started  {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
             f"# version  {version_label()}\n"
             f"# mode     {run_mode.describe()}\n"
@@ -1047,6 +1071,7 @@ def main() -> int:
     from stair_jump_worker import StairJumpWorker
     from hotkey_worker import HotkeyWorker
     from reconnect_worker import CHANNEL_DEFAULT, ReconnectWorker
+    from supply_worker import SupplyWorker
     from auto_restart_worker import AutoRestartWorker
     from trade_worker import TradeWorker
     from workflow_cancel_worker import WorkflowCancelWorker
@@ -2647,6 +2672,19 @@ def main() -> int:
         restart_active_event=auto_restart_active,
     )
 
+    # 自动补给 is intentionally separate from patrol/reconnect.  It owns only
+    # its brief mouse sequence and reports text status back to Tk through this
+    # queue; no patrol worker is restarted or reconfigured by a supply attempt.
+    supply_results: "queue.Queue[tuple[str, str]]" = queue.Queue(maxsize=32)
+    supply_worker = SupplyWorker(
+        key_sender=key_sender,
+        capture_now=lambda: _capture_focused_game_frame(
+            key_sender, capture_worker.capture_now,
+        ),
+        results=supply_results,
+        stop_event=stop_event,
+    )
+
     def note_player_channel_landed(channel: int) -> None:
         """Persist one completed player-triggered channel route centrally."""
 
@@ -2835,17 +2873,38 @@ def main() -> int:
         # three-second visual settle instead of starting a fresh wait.
 
         local = str(backend).casefold() == "local"
+        feed_fps = LOCAL_LIE_FEED_FPS if local else CLOUD_LIE_FEED_FPS
+        # The shared capture produces exactly the frames this pass consumes, so the
+        # 7 fps feed is a real capture rate, not a relabelled 5 fps one.  The boost
+        # is scoped to THIS pass: ``lie_active`` is raised on start and cleared on
+        # stop, and the ordinary interval is restored with it below.  Every other
+        # consumer keeps reading the same bus; only the rate changes while the pass
+        # runs, and the pass pauses patrol, so no frame-counted patrol logic (stall
+        # probes, climb watchdog, layer confirmation) is running during it.
+        set_lie_interval = getattr(capture_worker, "set_lie_interval", None)
+        if callable(set_lie_interval):
+            set_lie_interval(
+                1.0 / LOCAL_LIE_FEED_FPS if local else float(args.interval)
+            )
         auto_lie_logger.info(
-            "自动过测谎: starting a pass for the lie window (%s)",
-            "本地测谎 127.0.0.1:8765" if local else "云端测谎",
+            "自动过测谎: starting a pass for the lie window (%s) fed at %.1f fps",
+            "本地测谎 127.0.0.1:8765" if local else "云端测谎", feed_fps,
         )
+
+        def stop_lie_feed() -> None:
+            """End the pass: back to the ordinary capture cadence."""
+
+            lie_active.clear()
+            if callable(set_lie_interval):
+                set_lie_interval(float(args.interval))
+
         return ApiLieTestWorker(
             results=api_auto_lie_results,
             stop_event=stop_event,
             window_title=args.window_title,
             key="" if local else get_server_secret(),
             key_sender=key_sender,
-            fps=5.0,
+            fps=feed_fps,
             transport="rtf1",
             # Kept only for the generic worker API.  outcome_controlled below
             # makes the live pass end on the game's actual result instead.
@@ -2861,8 +2920,10 @@ def main() -> int:
             aim_overlay=screen_blinker.show_aim_marker,
             capture_fn=capture_shared_auto_lie_frame,
             on_capture_start=lie_active.set,
-            on_capture_stop=lie_active.clear,
-            backend_opener=(_local_lie_opener(5.0) if local
+            on_capture_stop=stop_lie_feed,
+            # frame_standard travels in the session request: the local service
+            # clamps it to its own 3..7 contract (7 = the fastest it accepts).
+            backend_opener=(_local_lie_opener(feed_fps) if local
                             else open_prepared_auto_lie_backend),
         )
 
@@ -3423,6 +3484,17 @@ def main() -> int:
     attack_worker.stationary_patrol_stage_probe = (
         movement_worker.stationary_patrol_stage_active
     )
+    # 定时巡逻 deliberately walks the recorded route, and some characters do
+    # not attack at all during that stage.  Do not let 空打 turn its expected
+    # unchanged EXP into a pause: StatusWorker clears its three-sample window
+    # while the movement-owned stage is active and starts fresh on return.
+    exp_stall_stage_probe = getattr(
+        status_worker, "set_exp_stall_eligibility_probe", None,
+    )
+    if callable(exp_stall_stage_probe):
+        exp_stall_stage_probe(
+            lambda: not movement_worker.stationary_patrol_stage_active()
+        )
     # 跑花模式 uses the normal patrol route.  Only its combat cadence is
     # gated, through the movement-owned confirmed-layer snapshot.
     attack_worker.set_layer_attack_gate(
@@ -3607,6 +3679,8 @@ def main() -> int:
             reconnect_worker=reconnect_worker,
             auto_restart_worker=auto_restart_worker,
             reconnect_results=reconnect_results,
+            supply_worker=supply_worker,
+            supply_results=supply_results,
             api_test_video_factory=make_api_test_video_worker,
             api_test_results=api_test_results,
             # 自动过测谎: the api pass that runs by itself when a lie window appears.
@@ -3651,10 +3725,10 @@ def main() -> int:
     )
 
     if ui_worker is not None:
-        # 自动过测谎 starts only when the grey lie square and the yellow player
-        # marker appear in the SAME shared capture.  This replaces the old
-        # timed window-recreation/refocus guard: a white/black login surface
-        # has no player marker, while a real live lie scene does.  The probe
+        # The detector forwards only a loose-grey candidate that also passed
+        # its centred 谎言探测仪 dialog signature.  Auto-lie adds the yellow
+        # player marker from that SAME shared capture: map-transition greys
+        # lack the dialog and login/blank surfaces lack the marker.  The probe
         # never captures another frame and uses a private geometry detector,
         # so it cannot disturb patrol's live minimap detector.
         auto_lie_marker_geometry: dict[tuple[int, int], object] = {}
@@ -3704,7 +3778,14 @@ def main() -> int:
                 return
             if auto_lie_frame_has_marker(frame):
                 auto_lie_marker_miss_logged = False
-                ui_worker.on_lie_event_for_api(match)
+                # Preserve the same capture's client rectangle for the
+                # automatic pass's human cursor entry.  It must not assume a
+                # fixed 1366x768 window or take a second screenshot just to
+                # learn where the game client is on this desktop.
+                ui_worker.on_lie_event_for_api(
+                    match,
+                    getattr(frame, "window_rect", None),
+                )
                 return
             if not auto_lie_marker_miss_logged:
                 auto_lie_logger.info(
@@ -3737,6 +3818,7 @@ def main() -> int:
             ("auto restart", auto_restart_worker.is_active, auto_restart_worker.request_cancel),
             ("automatic lie pass", auto_lie_is_active, cancel_auto_lie),
             ("Ctrl+Q/Ctrl+W trade", trade_worker.is_trade_active, trade_worker.request_cancel),
+            ("automatic supply", supply_worker.running, supply_worker.request_cancel),
         ),
     )
     core_workers.append(workflow_cancel_worker)
@@ -3764,7 +3846,7 @@ def main() -> int:
     supervisor.start()
 
     logging.info(
-        "MoonEclipse %s starting from %s",
+        "HoneyChat %s starting from %s",
         version_label(),
         Path(__file__).resolve().parent,
     )
@@ -3774,7 +3856,7 @@ def main() -> int:
     )
     try:
         if ui_worker is not None:
-            logging.info("opening MoonEclipse Debug UI")
+            logging.info("opening HoneyChat Debug UI")
             # Tk must run on Python's main thread on Windows. All automation
             # work remains in its own independent workers.
             ui_worker.run()

@@ -93,7 +93,7 @@ class SmallStepWorker(threading.Thread):
                 if self.motion_arbiter.request_micro_step():
                     LOG.info("small-step queued")
                     # The complete sequence may include a configurable
-                    # 0.20-5.00s post-attack wait.  Do not let that time eat
+                    # 0.70-5.00s post-attack wait.  Do not let that time eat
                     # into the configured "每 N 秒" interval.
                     if not self._wait_for_micro_step_to_finish():
                         break

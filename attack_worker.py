@@ -240,8 +240,15 @@ class AttackWorker(threading.Thread):
         self.attack_key = key
         return True
 
-    def set_combo_attack(self, enabled: bool, slots: object) -> None:
-        """Apply a UI combo plan after rejecting unsupported non-empty keys."""
+    def set_combo_attack(
+        self, enabled: bool, slots: object, *, order: int = 0,
+    ) -> None:
+        """Apply a UI combo plan after rejecting unsupported non-empty keys.
+
+        ``order`` is the 组合攻击 order mode: 0 plays the configured run order,
+        1 shuffles the order of one round (the runs and their counts are
+        unchanged).  It is passed through to ``ComboAttackPlan.configure``.
+        """
 
         scan_map = getattr(self.key_sender, "_SCAN", None)
         sanitized = []
@@ -254,7 +261,7 @@ class AttackWorker(threading.Thread):
                     raw_key = "-"
             slot["key"] = raw_key
             sanitized.append(slot)
-        self.combo_attack.configure(bool(enabled), sanitized)
+        self.combo_attack.configure(bool(enabled), sanitized, order=order)
 
     def attack_once(self, attack_key: Optional[str] = None) -> bool:
         """Send a game-recognizable short attack press; never move.

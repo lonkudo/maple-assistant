@@ -19,7 +19,7 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageTk
@@ -174,10 +174,11 @@ UI_POLL_SLOW_TOTAL_SECONDS = 0.25
 AUTO_LIE_PENDING_MAX_SECONDS = 90.0
 @dataclass(frozen=True)
 class _AutoLieDetectorEvent:
-    """One detector match with the monotonic time at which it was observed."""
+    """One detector match with its timing and captured client rectangle."""
 
     match: object
     detected_at: float
+    window_rect: object = None
 
 
 # The debug UI uses two columns (controls + debug/YOLO); the initial
@@ -1083,6 +1084,32 @@ def rope_unavailable_hint() -> str:
     return "添加上层后即可录制绳索位置。"
 
 
+def _blur_zone_limits() -> tuple[float, float, float]:
+    """``(min, max, default)`` of the 范围桩 half-width, from its owner module.
+
+    Imported lazily so the panel and ``movement_worker`` can never drift apart:
+    the bounds the 范围 field enforces are exactly the ones the movement worker
+    clamps to.  A missing worker must not stop the panel from opening, so the
+    documented values are the fallback.
+    """
+
+    try:
+        from movement_worker import (
+            STATIONARY_ATTACK_BLUR_ZONE,
+            STATIONARY_ATTACK_BLUR_ZONE_MAX,
+            STATIONARY_ATTACK_BLUR_ZONE_MIN,
+        )
+
+        return (
+            float(STATIONARY_ATTACK_BLUR_ZONE_MIN),
+            float(STATIONARY_ATTACK_BLUR_ZONE_MAX),
+            float(STATIONARY_ATTACK_BLUR_ZONE),
+        )
+    except Exception:  # noqa: BLE001 - the panel must open without the worker
+        LOG.debug("blur zone limits unavailable", exc_info=True)
+        return (0.015, 0.200, 0.045)
+
+
 def bindable_keys_hint() -> str:
     """Popout hint listing every currently bindable hotkey.
 
@@ -1160,6 +1187,109 @@ def quick_message_preview(message: str, max_units: int = 42) -> str:
         chars.append(char)
         used += width
     return text
+
+
+class EnumCycleControl:
+    """A single compact cell that holds ONE of a fixed set of options.
+
+    This is the panel's enum control: the value is shown in place and stepped
+    with the pointer, exactly like the numeric cells next to it -
+
+    * **left click** advances to the next option (wraps to the first),
+    * **right click** goes back to the previous option (wraps to the last),
+    * the wheel does the same as a click pair, for convenience.
+
+    There is deliberately no drop-down and no row of grouped buttons: the cell
+    occupies the same width as a numeric value, shows the active option's own
+    text as its label, and therefore needs no caption of its own.  The caller
+    keeps a ``value_width`` that fits the LONGEST option so the cell never
+    reflows while stepping.
+    """
+
+    _NORMAL_STYLE = "NumericValue.TLabel"
+    _HOVER_STYLE = "NumericValueHover.TLabel"
+    _FIXED_HEIGHT = 26
+
+    def __init__(
+        self,
+        parent: Any,
+        *,
+        tk_module: Any,
+        ttk_module: Any,
+        options: "Sequence[str]",
+        value: Optional[str] = None,
+        value_width: int = 4,
+        before_change: Optional[Callable[[], None]] = None,
+        on_change: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self._tk = tk_module
+        self.options = tuple(str(option) for option in options) or ("",)
+        initial = str(value) if value in self.options else self.options[0]
+        self.var = tk_module.StringVar(value=initial)
+        self.before_change = before_change
+        self.on_change = on_change
+        self.label = ttk_module.Label(
+            parent, text=initial, width=max(2, int(value_width)),
+            anchor="center", style=self._NORMAL_STYLE, cursor="hand2",
+        )
+        self.label.bind("<Button-1>", lambda _event: self.step(1))
+        self.label.bind("<Button-3>", lambda _event: self.step(-1))
+        self.label.bind("<MouseWheel>", lambda event: self.step(1 if event.delta > 0 else -1))
+        self.label.bind("<Enter>", lambda _event: self._apply_style(self._HOVER_STYLE))
+        self.label.bind("<Leave>", lambda _event: self._apply_style(self._NORMAL_STYLE))
+
+    # --- geometry / state --------------------------------------------------
+    def pack(self, **kwargs: Any) -> None:
+        self.label.pack(**kwargs)
+
+    def pack_forget(self) -> None:
+        self.label.pack_forget()
+
+    def _apply_style(self, style: str) -> None:
+        try:
+            self.label.configure(style=style)
+        except Exception:  # noqa: BLE001 - a style change must never fail a click
+            LOG.debug("enum control style change failed", exc_info=True)
+
+    def get(self) -> str:
+        return str(self.var.get())
+
+    def index(self) -> int:
+        try:
+            return self.options.index(self.get())
+        except ValueError:
+            return 0
+
+    def set(self, value: object, *, notify: bool = False) -> None:
+        text = str(value)
+        if text not in self.options:
+            try:
+                text = self.options[int(value)]   # type: ignore[index]
+            except (IndexError, TypeError, ValueError):
+                return
+        if text == self.get():
+            return
+        if notify and callable(self.before_change):
+            self.before_change()
+        self.var.set(text)
+        try:
+            self.label.configure(text=text)
+        except Exception:  # noqa: BLE001
+            LOG.debug("enum control text update failed", exc_info=True)
+        if notify and callable(self.on_change):
+            self.on_change()
+
+    def step(self, direction: int) -> None:
+        """Advance (``+1``) or go back (``-1``); the ends wrap around."""
+
+        count = len(self.options)
+        if count <= 1:
+            return
+        try:
+            index = (self.index() + int(direction)) % count
+        except (TypeError, ValueError):
+            index = 0
+        self.set(self.options[index], notify=True)
 
 
 class NumericValueRangeControl:
@@ -1505,6 +1635,16 @@ class UiWorker(threading.Thread):
     # MINUTES: the operator reads and sets that row in "m", except values
     # below one minute are shown as seconds.  Its trigger range is 10s..30m.
     # The configuration and movement worker keep seconds-scale keys.
+    # 自动补给 (auto supply) is UNFINISHED: its button is hidden in every build
+    # until the operator says otherwise.  The module, the worker and its
+    # calibration logic stay in the tree; only the visible surface is off.
+    SUPPLY_BUTTON_VISIBLE = False
+    # 组合攻击 order selector: the index in this tuple IS the stored value
+    # (顺序 = 0, 乱序 = 1), which is what ComboAttackPlan.configure takes.
+    _COMBO_ATTACK_ORDER_LABELS = ("顺序", "乱序")
+    # 范围桩 范围 field: the cell shows thousandths of the normalised minimap X
+    # (15 = 0.015, 45 = 0.045), the stored value is the normalised float.
+    _BLUR_ZONE_DISPLAY_SCALE = 1000.0
     _STATIONARY_PICKUP_INTERVAL_MIN_MINUTES = 10.0 / 60.0
     _STATIONARY_PICKUP_INTERVAL_MAX_MINUTES = 30.0
     _STATIONARY_PICKUP_INTERVAL_DEFAULT_MINUTES = 15.0
@@ -1558,6 +1698,8 @@ class UiWorker(threading.Thread):
         reconnect_worker: Any = None,
         auto_restart_worker: Any = None,
         reconnect_results: Optional["queue.Queue[tuple[str, str]]"] = None,
+        supply_worker: Any = None,
+        supply_results: Optional["queue.Queue[tuple[str, str]]"] = None,
         api_test_video_factory: Optional[Callable[..., Any]] = None,
         api_test_results: Optional["queue.Queue[tuple[str, str]]"] = None,
         # 自动过测谎: builds one api pass for one lie window (the assistant owns the worker classes).
@@ -1630,6 +1772,10 @@ class UiWorker(threading.Thread):
         self.reconnect_worker = reconnect_worker
         self.auto_restart_worker = auto_restart_worker
         self.reconnect_results = reconnect_results
+        # 自动补给 owns a short, isolated mouse procedure.  Its worker never
+        # touches Tk; state returns through this queue on the UI thread.
+        self.supply_worker = supply_worker
+        self.supply_results = supply_results
         # 测试api: one factory that builds a drill thread per press (a thread cannot restart), plus
         # the queue its progress lines arrive on.  The only drill is the video one: the button picks
         # a video file and plays it in its own focused window, so the mouse stays inside the picture
@@ -2005,7 +2151,7 @@ class UiWorker(threading.Thread):
                 self._lie_accounting_worker.start()
                 self._lie_accounting_started = True
             app_version = version_label()
-            root.title(f"MoonEclipse {app_version}")
+            root.title(f"HoneyChat {app_version}")
             screen_width = root.winfo_screenwidth()
             screen_height = root.winfo_screenheight()
             # 调试窗口不抢前台：不设置 -topmost，游戏在爬绳/挂绳时保持焦点，
@@ -2319,8 +2465,20 @@ class UiWorker(threading.Thread):
                 control_status_slot,
                 text="先录制 最左、绳索、最右，然后添加上方图层。",
                 justify="left", wraplength=_STATUS_HINT_WRAPLENGTH,
+                foreground="#202020",
             )
             self._control_status.pack(anchor="w", fill="x")
+            # The service result is a separate fixed-line label so its colour
+            # never leaks into the normal calibration/status message above it.
+            # The slot is already two text lines high, so this does not resize
+            # the canvas when the local service changes state.
+            self._control_status_service = ttk.Label(
+                control_status_slot,
+                text="",
+                justify="left",
+                foreground="#202020",
+            )
+            self._control_status_service.pack(anchor="w", fill="x")
             automation_status_slot = ttk.Frame(controls, height=21)
             automation_status_slot.pack(fill="x", pady=(5, 0))
             automation_status_slot.pack_propagate(False)
@@ -2809,6 +2967,29 @@ class UiWorker(threading.Thread):
             combo_attack_tooltip.set_enabled(True)
             self._combo_attack_tooltip = combo_attack_tooltip
             self._bind_key_tooltips.append(combo_attack_tooltip)
+            # 组合攻击 order - the panel's ENUM cell: one compact value whose text
+            # is the active option.  LEFT click advances (顺序 -> 乱序), RIGHT
+            # click goes back, exactly like the numeric cells step - no drop-down,
+            # no grouped radio row, no separate caption.
+            # 顺序 keeps the configured run order, 乱序 shuffles the order of ONE
+            # round (each run keeps its own count).  It belongs to 组合攻击 only.
+            self._combo_attack_order_control = EnumCycleControl(
+                combo_row,
+                tk_module=tk, ttk_module=ttk,
+                options=self._COMBO_ATTACK_ORDER_LABELS,
+                value=self._COMBO_ATTACK_ORDER_LABELS[0],
+                # Width fits the longest option so stepping never reflows the row.
+                value_width=max(len(label) for label in self._COMBO_ATTACK_ORDER_LABELS),
+                before_change=lambda: self._undo_capture_callback("组合攻击顺序"),
+                on_change=self._fixed_on_change,
+            )
+            self._combo_attack_order_control.pack(side="left", padx=(6, 0))
+            combo_order_hint = HoverTooltip(
+                self._combo_attack_order_control.label,
+                "左键切换 / 右键回退：顺序=按上面三段循环；乱序=每一轮打点顺序随机。",
+            )
+            combo_order_hint.set_enabled(True)
+            self._bind_key_tooltips.append(combo_order_hint)
 
             # Facing is a stand-still recovery option, not part of 小碎步.
             # Left and right are mutually exclusive, and the selected side
@@ -2859,7 +3040,10 @@ class UiWorker(threading.Thread):
             )
             pickup_enabled.pack(side="left", padx=(0, 2))
             self._stationary_pickup_enabled_button = pickup_enabled
-            ttk.Label(pickup_row, text="每").pack(side="left", padx=(0, 0))
+            # The 每 caption greys together with the interval it introduces; a
+            # dark caption beside a greyed number reads as a broken row.
+            self._stationary_pickup_every_label = ttk.Label(pickup_row, text="每")
+            self._stationary_pickup_every_label.pack(side="left", padx=(0, 0))
             # mode.txt = 0 (debug) may test the same circuit much faster: the
             # minimum drops from 1m to 10s and the wheel steps one second, so
             # 10s..59s is reachable and is displayed in seconds.  Produce mode
@@ -2892,9 +3076,63 @@ class UiWorker(threading.Thread):
             self._stationary_pickup_control.pack(side="left")
             self._stationary_pickup_controls = [
                 pickup_enabled,
+                self._stationary_pickup_every_label,
                 self._stationary_pickup_control.min_label,
                 self._stationary_pickup_control.max_label,
             ]
+
+            # 范围桩 has its OWN row (operator 2026-11-23: "move 范围桩 and its label
+            # to the next line").  It carries 延时回桩 first, then the 范围桩 tick
+            # and its 范围 width - all three modify how the character returns to
+            # and rests at the 桩.  The 组合攻击 order selector is NOT here: it
+            # belongs to the 组合攻击 row.
+            # It only means something on a 桩, so its gate stays 站桩攻击 / 双桩模式
+            # (the row is greyed, never hidden, elsewhere).
+            blur_row = ttk.Frame(fixed_panel)
+            self._stationary_blur_row = blur_row
+            # Packing is deferred to the mode relayout below, which places it
+            # directly after 延时回桩: packing here would land it ABOVE that row,
+            # because 延时回桩 itself is packed later.
+            self._blurred_anchor_var = tk.BooleanVar(value=False)
+            self._blurred_anchor_check = ttk.Checkbutton(
+                blur_row,
+                text="范围桩",
+                width=6,
+                variable=self._blurred_anchor_var,
+                command=self._fixed_on_change,
+            )
+            self._blurred_anchor_check.pack(side="left")
+            blurred_anchor_hint = HoverTooltip(
+                self._blurred_anchor_check,
+                "回归桩点的时候偏移一些",
+            )
+            blurred_anchor_hint.set_enabled(True)
+            self._blurred_anchor_hint = blurred_anchor_hint
+            self._bind_key_tooltips.append(blurred_anchor_hint)
+            # 范围: the half-width of that wider window.  The cell shows thousandths
+            # of the normalised minimap X (15 = 0.015, 45 = 0.045), which is the
+            # scale the 范围桩 rule is written in; the stored value stays the
+            # normalised float so movement_worker needs no conversion.
+            self._blur_zone_label = ttk.Label(blur_row, text="范围")
+            self._blur_zone_label.pack(side="left", padx=(8, 1))
+            self._blur_zone_control = NumericValueRangeControl(
+                blur_row,
+                tk_module=tk, ttk_module=ttk,
+                minimum=45, range_mode=False, value_type=int, step=5,
+                # The cell must show "200" in full, including the larger hover
+                # font the numeric style switches to (operator 2026-11-23).
+                lower_bound=15, upper_bound=200, value_width=4,
+                extra_width_px=6,
+                before_change=lambda: self._undo_capture_callback("范围桩范围"),
+                on_change=self._fixed_on_change,
+            )
+            self._blur_zone_control.pack(side="left", padx=(0, 8))
+            blur_zone_hint = HoverTooltip(
+                self._blur_zone_control.min_label,
+                "范围桩的半窗口宽度：15 = ±0.015，200 = ±0.200（每格 0.005）。",
+            )
+            blur_zone_hint.set_enabled(True)
+            self._bind_key_tooltips.append(blur_zone_hint)
 
             # This is intentionally a separate line: it modifies only the
             # return from the timed-patrol circuit, never a normal stationary
@@ -2902,14 +3140,16 @@ class UiWorker(threading.Thread):
             delayed_return_row = ttk.Frame(fixed_panel)
             self._stationary_delayed_return_row = delayed_return_row
             self._stationary_delayed_return_enabled_var = tk.BooleanVar(value=False)
+            # 延时回桩 shares the 范围桩 row and leads it (operator 2026-11-23):
+            # both modify how the character returns to / rests at the 桩.
             delayed_return_button = ttk.Checkbutton(
-                delayed_return_row,
+                blur_row,
                 text="延时回桩",
                 width=7,
                 variable=self._stationary_delayed_return_enabled_var,
                 command=self._fixed_on_change,
             )
-            delayed_return_button.pack(side="left")
+            delayed_return_button.pack(side="left", before=self._blurred_anchor_check)
             self._stationary_delayed_return_controls = [delayed_return_button]
             delayed_return_hint = HoverTooltip(
                 delayed_return_button,
@@ -2926,7 +3166,9 @@ class UiWorker(threading.Thread):
                 variable=self._jump_counterattack_enabled_var,
                 command=self._fixed_on_change,
             )
-            jump_counterattack_button.pack(side="left", padx=(8, 0))
+            # 跳反打 is now the FIRST control of its row (延时回桩 moved to the
+            # 范围桩 row), so it starts at the left edge like every other row.
+            jump_counterattack_button.pack(side="left")
             self._jump_counterattack_button = jump_counterattack_button
             jump_counterattack_hint = HoverTooltip(
                 jump_counterattack_button,
@@ -2935,25 +3177,6 @@ class UiWorker(threading.Thread):
             jump_counterattack_hint.set_enabled(True)
             self._bind_key_tooltips.append(jump_counterattack_hint)
 
-            # 范围桩 shares this row immediately after 延时回桩.  Unlike 定时休息
-            # it only means something on a 桩, so its own gate is 站桩攻击 /
-            # 双桩模式 (the row is greyed, never hidden, elsewhere).
-            self._blurred_anchor_var = tk.BooleanVar(value=False)
-            self._blurred_anchor_check = ttk.Checkbutton(
-                delayed_return_row,
-                text="范围桩",
-                width=6,
-                variable=self._blurred_anchor_var,
-                command=self._fixed_on_change,
-            )
-            self._blurred_anchor_check.pack(side="left", padx=(8, 0))
-            blurred_anchor_hint = HoverTooltip(
-                self._blurred_anchor_check,
-                "回归桩点的时候偏移一些",
-            )
-            blurred_anchor_hint.set_enabled(True)
-            self._blurred_anchor_hint = blurred_anchor_hint
-            self._bind_key_tooltips.append(blurred_anchor_hint)
 
             # 定时休息 replaces the retired 随机休息 in this stable modifier row.
             # Visual order: 延时回桩 → 范围桩 → 跳反打 → 定时休息.
@@ -2988,14 +3211,17 @@ class UiWorker(threading.Thread):
             timed_rest_duration_label = ttk.Label(delayed_return_row, text="休息")
             self._timed_rest_controls = [
                 timed_rest_enabled,
+                timed_rest_every_label,
+                timed_rest_duration_label,
                 self._timed_rest_interval_control.min_label,
                 self._timed_rest_duration_control.min_label,
             ]
 
             jump_counterattack_button.pack_forget()
-            self._blurred_anchor_check.pack_forget()
-            self._blurred_anchor_check.pack(side="left", padx=(8, 0))
-            jump_counterattack_button.pack(side="left", padx=(8, 0))
+            # 范围桩 and 延时回桩 both moved off this row, so 跳反打 is now its
+            # FIRST control: no left indent (the 8 px was the gap that used to
+            # separate it from 延时回桩).  定时休息 follows with its own gap.
+            jump_counterattack_button.pack(side="left")
             timed_rest_enabled.pack(side="left", padx=(8, 0))
             timed_rest_every_label.pack(side="left")
             self._timed_rest_interval_control.pack(side="left", padx=(1, 3))
@@ -3047,7 +3273,7 @@ class UiWorker(threading.Thread):
                 align="w",
                 minimum=0.70,
                 range_mode=False, value_type=float, step=0.05,
-                lower_bound=0.20, upper_bound=5.00, unit="s",
+                lower_bound=0.70, upper_bound=5.00, unit="s",
                 value_width=6,
                 before_change=lambda: self._undo_capture_callback("小碎步后摇"),
                 on_change=self._fixed_on_change,
@@ -3638,7 +3864,7 @@ class UiWorker(threading.Thread):
                 command=self._dingtalk_change_webhook,
             )
             self._dingtalk_button.pack(side="left", padx=(8, 0))
-            # 设备名: the marker every push carries ("MoonEclipse 设备名 掉线 时间…"),
+            # 设备名: the marker every push carries ("HoneyChat 设备名 掉线 时间…"),
             # so the group can tell two running machines apart.  Same plain
             # button style, and it reports its own state (设备名 / 名称已设置).
             self._dingtalk_name_button = ttk.Button(
@@ -3660,6 +3886,32 @@ class UiWorker(threading.Thread):
             self._refresh_dingtalk_button()
             self._refresh_dingtalk_name_button()
             self._apply_dingtalk_settings()
+            # 自动补给 is deliberately a button, not a saved mode.  Each press
+            # starts one bounded panel-opening flow and leaves patrol settings
+            # untouched.  It gets its own row so the reminder controls do not
+            # stretch or reflow when this feature reports progress.
+            #
+            # HIDDEN (operator 2026-11-22: "hide 补给 because this is an unfinished
+            # feature"): the whole module stays in the tree and the worker keeps
+            # running its scan/record calibration, but the button is not built, so
+            # a customer build never shows it.  Flip the class flag
+            # ``UiWorker.SUPPLY_BUTTON_VISIBLE`` to True to bring the row back
+            # exactly as it was.  It MUST be read through ``self.`` here: a class
+            # attribute is not visible as a bare name inside a method, which is
+            # exactly the NameError that stopped 1.3.71 from starting.
+            if self.SUPPLY_BUTTON_VISIBLE:
+                supply_row = ttk.Frame(extra_panel)
+                supply_row.pack(fill="x", pady=(4, 0))
+                self._supply_button = ttk.Button(
+                    supply_row, text="补给", command=self._supply_clicked,
+                )
+                self._supply_button.pack(side="left")
+                supply_hint = HoverTooltip(
+                    self._supply_button,
+                    "依次打开会员、杂货和消耗分页；会员面板未确认会自动重试。",
+                )
+                supply_hint.set_enabled(True)
+                self._bind_key_tooltips.append(supply_hint)
             # Telegram is retired ("we don't use telegram now"): its hidden
             # 消息推送配置 row (BOT token, its own device-name button and status
             # label) is gone, and the backend notifier is not created at all.
@@ -4341,14 +4593,14 @@ class UiWorker(threading.Thread):
         self._caption_separator = separator
 
         title = tk.Label(
-            bar, text=f"MoonEclipse {app_version}", bg="#f0f0f0",
+            bar, text=f"HoneyChat {app_version}", bg="#f0f0f0",
             anchor="w",
         )
         title.pack(side="left", padx=(10, 0))
         self._caption_title = title
         # Restored verbatim after a download progress line (see
         # ``_set_release_progress``), so the caption never keeps a stale status.
-        self._caption_title_base = f"MoonEclipse {app_version}"
+        self._caption_title_base = f"HoneyChat {app_version}"
 
         def _button(
             text: str, command: Any, image: Any = None, width: int = 3
@@ -4543,7 +4795,7 @@ class UiWorker(threading.Thread):
         import tkinter as tk
 
         viewer = tk.Toplevel(root)
-        viewer.title("MoonEclipse 教学")
+        viewer.title("HoneyChat 教学")
         viewer.transient(root)
         viewer.resizable(False, False)
         self._teaching_viewer = viewer
@@ -4630,7 +4882,7 @@ class UiWorker(threading.Thread):
         install_root = application_root(__file__)
         current = read_version(install_root / "VERSION")
         LOG.info(
-            "更新：正在桌面、当前目录及上级目录查找比 v%s 更新的 MoonEclipse 安装包。",
+            "更新：正在桌面、当前目录及上级目录查找比 v%s 更新的 HoneyChat 安装包。",
             current,
         )
         try:
@@ -4756,7 +5008,7 @@ class UiWorker(threading.Thread):
         if title is None:
             return
         try:
-            base = getattr(self, "_caption_title_base", "MoonEclipse")
+            base = getattr(self, "_caption_title_base", "HoneyChat")
             title.configure(text=f"{base} · {text}" if text else base)
         except Exception:  # noqa: BLE001 - a title is cosmetic
             LOG.debug("更新提示：标题更新失败", exc_info=True)
@@ -6135,6 +6387,7 @@ class UiWorker(threading.Thread):
             self._drain_local_lie_usage_results,
             self._drain_channel_update_events,
             self._drain_other_player_stop_events,
+            self._drain_supply_results,
             self._drain_reconnect_results,
             self._drain_logs,
             self._refresh_automation_status,
@@ -9262,7 +9515,11 @@ class UiWorker(threading.Thread):
         except Exception:
             return False
 
-    def on_lie_event_for_api(self, match: object = None) -> None:
+    def on_lie_event_for_api(
+        self,
+        match: object = None,
+        window_rect: object = None,
+    ) -> None:
         """Queue one detector event; safe to call from the detector thread."""
 
         # The detector can see a matching block on every capture. Coalesce
@@ -9275,7 +9532,11 @@ class UiWorker(threading.Thread):
                     return
                 try:
                     self._api_auto_lie_events.put_nowait(
-                        _AutoLieDetectorEvent(match=match, detected_at=time.monotonic())
+                        _AutoLieDetectorEvent(
+                            match=match,
+                            detected_at=time.monotonic(),
+                            window_rect=window_rect,
+                        )
                     )
                     self._api_auto_lie_match_queued = True
                     AUTO_LIE_LOG.info(
@@ -9294,6 +9555,7 @@ class UiWorker(threading.Thread):
         match: object = None,
         *,
         detected_at: Optional[float] = None,
+        window_rect: object = None,
     ) -> None:
         """Handle one queued lie event on the UI thread.
 
@@ -9399,6 +9661,10 @@ class UiWorker(threading.Thread):
         self._api_auto_lie_pending_since = (
             float(detected_at) if detected_at is not None else now
         )
+        # This is the rectangle from the exact shared frame that raised the
+        # grey-square event.  It lets the automatic pass start its human mouse
+        # entry while the backend is connecting, without taking a second frame.
+        self._api_auto_lie_pending_window_rect = window_rect
         self._api_auto_lie_wait_logged = False
         AUTO_LIE_LOG.warning(
             "自动过测谎: a new lie window armed a pass (bbox %s, previous pass %.0fs ago, "
@@ -9443,11 +9709,13 @@ class UiWorker(threading.Thread):
                 if isinstance(event, _AutoLieDetectorEvent):
                     match = event.match
                     detected_at = event.detected_at
+                    window_rect = event.window_rect
                 else:
                     # ``None`` clear events and old/test callers remain
                     # compatible with the original queue payload.
                     match = event
                     detected_at = None
+                    window_rect = None
                 if match is not None:
                     with self._api_auto_lie_event_enqueue_lock:
                         self._api_auto_lie_match_queued = False
@@ -9456,7 +9724,11 @@ class UiWorker(threading.Thread):
                             "自动过测谎 timing: detector-to-UI-dequeue=%.0fms",
                             (time.monotonic() - float(detected_at)) * 1000.0,
                         )
-                self._handle_lie_event_for_api(match, detected_at=detected_at)
+                self._handle_lie_event_for_api(
+                    match,
+                    detected_at=detected_at,
+                    window_rect=window_rect,
+                )
                 try:
                     events.task_done()
                 except ValueError:
@@ -9636,6 +9908,21 @@ class UiWorker(threading.Thread):
         pause_started = time.perf_counter()
         self._pause_patrol_for_api_pass()
         pause_elapsed = time.perf_counter() - pause_started
+        prepare_mouse_entry = getattr(worker, "prepare_auto_lie_mouse_entry", None)
+        if callable(prepare_mouse_entry):
+            try:
+                prepared = bool(prepare_mouse_entry(
+                    getattr(self, "_api_auto_lie_pending_window_rect", None)
+                ))
+                AUTO_LIE_LOG.info(
+                    "自动过测谎: human mouse entry %s before backend handshake",
+                    "prepared" if prepared else "not available",
+                )
+            except Exception:
+                AUTO_LIE_LOG.warning(
+                    "自动过测谎: could not prepare the human mouse entry",
+                    exc_info=True,
+                )
         self._api_lie_pass_worker = worker
         # Recorded here, before the worker runs: this is the backend the pass is
         # actually served by, so its accounting cannot be diverted by a selection
@@ -10368,6 +10655,170 @@ class UiWorker(threading.Thread):
             text=(f"自动重连完成: {detail}，已重新检测层数并恢复巡逻" if armed
                   else f"自动重连完成: {detail}，未自动开始巡逻（详见日志）")
         )
+
+    def _supply_clicked(self) -> None:
+        """Start one automatic supply panel-opening procedure from Tk."""
+
+        worker = self.supply_worker
+        if worker is None:
+            self._control_status.configure(text="补给不可用：补给模块未启动。")
+            return
+        if self.patrol_controller is not None and self.patrol_controller.is_enabled():
+            self._control_status.configure(text="请先停止巡逻，再开始补给。")
+            return
+        if self.auto_lie_pass_active():
+            self._control_status.configure(text="自动测谎正在控制鼠标，请稍后再补给。")
+            return
+        if not worker.start():
+            self._control_status.configure(text="补给正在进行中。")
+            return
+        # A new run starts from a clean desktop: the previous scan's outlines are
+        # removed before this one draws its own.
+        self._hide_supply_overlay()
+        if hasattr(self, "_supply_button"):
+            self._supply_button.configure(state="disabled")
+        # Stage 1 (opening the panels) is temporarily disabled while the item list
+        # is calibrated: the operator opens the grocery panel and the 消耗 tab, and
+        # this press reads the list (SUPPLY_STAGE decides first screen or scroll).
+        self._control_status.configure(text="正在读取消耗分页…")
+
+    def _drain_supply_results(self) -> None:
+        """Apply supply-worker progress without allowing it to touch Tk."""
+
+        results = self.supply_results
+        if results is None:
+            return
+        while True:
+            try:
+                state, detail = results.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                if state == "scan":
+                    # TEMPORARY calibration surface: while the item grid is being
+                    # measured the worker hands the slot list over and Tk shows it
+                    # in its own window.  It becomes a real supply decision later.
+                    if hasattr(self, "_control_status"):
+                        self._control_status.configure(text="补给扫描完成（详见结果窗口）")
+                    self._show_supply_scan_report(str(detail))
+                elif state == "overlay":
+                    self._show_supply_overlay(detail)
+                else:
+                    if hasattr(self, "_control_status"):
+                        self._control_status.configure(text=str(detail))
+                    if state in {"success", "failed", "cancelled"}:
+                        if hasattr(self, "_supply_button"):
+                            self._supply_button.configure(state="normal")
+                    if state in {"failed", "cancelled"}:
+                        # A stopped or failed run must not leave its outlines on
+                        # the game window: the boxes describe a scan that is over.
+                        self._hide_supply_overlay()
+            finally:
+                try:
+                    results.task_done()
+                except (AttributeError, ValueError):
+                    pass
+
+    def _supply_overlay_object(self) -> Any:
+        """Lazily create the click-through region overlay."""
+
+        overlay = getattr(self, "_supply_overlay", None)
+        if overlay is None:
+            try:
+                from supply_overlay import SupplyOverlay
+
+                overlay = SupplyOverlay()
+            except Exception:  # noqa: BLE001 - an overlay is optional decoration
+                LOG.exception("supply overlay could not be created")
+                return None
+            self._supply_overlay = overlay
+        return overlay
+
+    def _show_supply_overlay(self, payload: Any) -> None:
+        """Draw the supply detection regions over the game client."""
+
+        overlay = self._supply_overlay_object()
+        if overlay is None:
+            return
+        try:
+            window_rect = tuple(payload.get("window_rect") or ())
+            image_size = tuple(payload.get("image_size") or ())
+            regions = list(payload.get("regions") or ())
+        except Exception:  # noqa: BLE001 - a bad payload must not break the drain
+            LOG.warning("supply overlay payload was unusable: %r", payload)
+            return
+        if overlay.show(
+            regions, window_rect=window_rect or None,
+            image_size=image_size or None,
+        ):
+            LOG.info(
+                "supply overlay: %d region(s) drawn over the game client",
+                len(regions),
+            )
+
+    def _hide_supply_overlay(self) -> None:
+        overlay = getattr(self, "_supply_overlay", None)
+        if overlay is None:
+            return
+        try:
+            overlay.hide()
+        except Exception:  # noqa: BLE001 - hiding must never raise
+            LOG.debug("supply overlay hide failed", exc_info=True)
+
+    def _show_supply_scan_report(self, report: str) -> None:
+        """Show one supply scan report in a read-only window with a copy button."""
+
+        report = str(report or "").strip() or "（没有读取到内容）"
+        LOG.info("SUPPLY scan report:\n%s", report)
+        window = getattr(self, "_supply_report_window", None)
+        try:
+            if window is not None and window.winfo_exists():
+                window.destroy()
+        except Exception:  # noqa: BLE001 - a stale window must not block a report
+            pass
+        parent = getattr(self, "_root", None)
+        if parent is None:
+            LOG.warning("supply report window unavailable: no Tk root")
+            self._control_status.configure(text=report.splitlines()[0])
+            return
+        try:
+            import tkinter as tk
+            from tkinter import ttk
+
+            top = tk.Toplevel(parent)
+            top.title("补给扫描结果")
+            top.transient(parent)
+            top.geometry("720x340")
+            frame = ttk.Frame(top, padding=8)
+            frame.pack(fill="both", expand=True)
+            text = tk.Text(frame, wrap="none", height=15, width=96)
+            text.insert("1.0", report)
+            text.configure(state="disabled")
+            scroll_y = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+            text.configure(yscrollcommand=scroll_y.set)
+            text.pack(side="left", fill="both", expand=True)
+            scroll_y.pack(side="right", fill="y")
+            buttons = ttk.Frame(top, padding=(8, 0, 8, 8))
+            buttons.pack(fill="x")
+
+            def copy_report() -> None:
+                try:
+                    parent.clipboard_clear()
+                    parent.clipboard_append(report)
+                    self._control_status.configure(text="补给扫描结果已复制。")
+                except Exception:  # noqa: BLE001 - clipboard is best effort
+                    LOG.debug("supply report copy failed", exc_info=True)
+
+            ttk.Button(buttons, text="复制", command=copy_report).pack(side="left")
+            ttk.Button(buttons, text="关闭", command=top.destroy).pack(side="right")
+            # The outline belongs to this report: closing the window removes it,
+            # and WM_DELETE_WINDOW is routed through the same path.
+            top.protocol("WM_DELETE_WINDOW", top.destroy)
+            top.bind("<Destroy>", lambda _event: self._hide_supply_overlay(), add="+")
+            self._supply_report_window = top
+        except Exception:  # noqa: BLE001 - a missing window must not stop the worker
+            LOG.exception("supply report window could not be shown")
+            self._control_status.configure(text=report.splitlines()[0])
 
     def _drain_reconnect_results(self) -> None:
         """Show the 自动重连 worker's progress on Tk's owning thread."""
@@ -12370,6 +12821,10 @@ class UiWorker(threading.Thread):
                 self._blurred_anchor_var.get()
                 if hasattr(self, "_blurred_anchor_var") else False
             ),
+            # 范围桩 范围: the half-width this build's window uses (0.015 .. 0.200).
+            "blur_zone": self._blur_zone_value(),
+            # 组合攻击 order: 0 = 顺序, 1 = 乱序 (one round's order is shuffled).
+            "combo_attack_order": self._combo_attack_order(),
             "min_interval_seconds": interval_min,
             "max_interval_seconds": interval_max,
             "attack_key": self._fixed_attack_key_var.get().strip(),
@@ -12549,6 +13004,66 @@ class UiWorker(threading.Thread):
                   f"朝向{names[facing]}（双桩 {len(posts)}/2）。")
         )
         return True
+
+    def _blur_zone_value(self) -> float:
+        """The 范围 field as a normalised half-width (0.015 .. 0.200)."""
+
+        low, high, default = _blur_zone_limits()
+        control = getattr(self, "_blur_zone_control", None)
+        if control is None:
+            return default
+        try:
+            shown = float(control.minimum_var.get())
+        except (TypeError, ValueError, tk.TclError):
+            return default
+        value = shown / self._BLUR_ZONE_DISPLAY_SCALE
+        return max(low, min(high, value))
+
+    def _set_blur_zone_value(self, value: object) -> None:
+        """Write a stored normalised half-width into the 范围 field."""
+
+        low, high, default = _blur_zone_limits()
+        try:
+            zone = float(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            zone = default
+        zone = max(low, min(high, zone))
+        shown = int(round(zone * self._BLUR_ZONE_DISPLAY_SCALE))
+        control = getattr(self, "_blur_zone_control", None)
+        if control is None:
+            return
+        try:
+            control.minimum_var.set(shown)
+        except tk.TclError:
+            pass
+
+    def _combo_attack_order(self) -> int:
+        """0 for 顺序, 1 for 乱序 (the value ComboAttackPlan expects)."""
+
+        control = getattr(self, "_combo_attack_order_control", None)
+        if control is None:
+            return 0
+        return int(control.index())
+
+    def _set_combo_attack_order(self, value: object) -> None:
+        """Write a stored order index into the 组合攻击 enum cell."""
+
+        control = getattr(self, "_combo_attack_order_control", None)
+        if control is None:
+            return
+        try:
+            index = int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            index = 0
+        if index not in range(len(self._COMBO_ATTACK_ORDER_LABELS)):
+            index = 0
+        control.set(self._COMBO_ATTACK_ORDER_LABELS[index])
+
+    @staticmethod
+    def _blur_zone_display_label(value: float) -> str:
+        """'0.045' -> '45' (what the operator types into 范围)."""
+
+        return str(int(round(float(value) * 1000.0)))
 
     def _combo_attack_slots_data(self) -> list[dict]:
         """Return the three normalized combo-slot mappings for persistence."""
@@ -12915,9 +13430,25 @@ class UiWorker(threading.Thread):
                 blur_check.state(["!disabled" if blur_allowed else "disabled"])
             except Exception:
                 blur_check.configure(state="normal" if blur_allowed else "disabled")
+        # The 范围 caption and its number are editable only while 范围桩 itself can
+        # be used: outside 站桩/双桩 they grey exactly like the tick above them
+        # (operator 2026-11-23: "范围 style error, not greyed when not activated").
+        blur_zone_label = getattr(self, "_blur_zone_label", None)
+        if blur_zone_label is not None:
+            try:
+                blur_zone_label.state(["!disabled" if blur_allowed else "disabled"])
+            except Exception:
+                blur_zone_label.configure(state="normal" if blur_allowed else "disabled")
+        blur_zone_control = getattr(self, "_blur_zone_control", None)
+        setter = getattr(blur_zone_control, "set_enabled", None)
+        if callable(setter):
+            setter(blur_allowed)
         blur_var = getattr(self, "_blurred_anchor_var", None)
         mover = getattr(self, "movement_worker", None)
         if mover is not None and blur_var is not None:
+            zone_setter = getattr(mover, "set_stationary_blur_zone", None)
+            if callable(zone_setter):
+                zone_setter(self._blur_zone_value())
             blur_setter = getattr(mover, "set_stationary_blur", None)
             if callable(blur_setter):
                 blur_setter(bool(blur_var.get()) and blur_allowed)
@@ -13021,6 +13552,10 @@ class UiWorker(threading.Thread):
             small_step_row.pack(side="left", padx=(4, 0))
         if delayed_return_row is not None and not delayed_return_row.winfo_manager():
             delayed_return_row.pack(fill="x", pady=(2, 0))
+        blur_row_widget = getattr(self, "_stationary_blur_row", None)
+        if blur_row_widget is not None and not blur_row_widget.winfo_manager():
+            # 范围桩 has its own line directly below 延时回桩 (operator 2026-11-23).
+            blur_row_widget.pack(fill="x", pady=(2, 0), after=delayed_return_row)
         timed_rest_allowed = mode in ("fixed", "stationary", "dual_stationary") and self._license_allowed()
         for widget in getattr(self, "_timed_rest_controls", []):
             try:
@@ -13169,7 +13704,7 @@ class UiWorker(threading.Thread):
         if not self._license_allowed():
             worker.enabled = False
             worker.jump_attack = False
-            worker.set_combo_attack(False, ())
+            worker.set_combo_attack(False, (), order=0)
             step_worker = getattr(self, "small_step_worker", None)
             if step_worker is not None:
                 step_worker.enabled = False
@@ -13262,6 +13797,7 @@ class UiWorker(threading.Thread):
             bool(data.get("combo_attack_enabled", False)) and not dead_flower_mode
             and key != "-" and delivery != "none",
             data.get("combo_attack_slots", ()),
+            order=self._combo_attack_order(),
         )
         mover = getattr(self, "movement_worker", None)
         if mover is not None:
@@ -13300,6 +13836,9 @@ class UiWorker(threading.Thread):
                 stationary_setter(mode in ("stationary", "dual_stationary"))
             # 模糊桩 rides with the 桩 mode: saved on, but only armed while 站桩/双桩
             # is the active mode.
+            zone_setter = getattr(mover, "set_stationary_blur_zone", None)
+            if callable(zone_setter):
+                zone_setter(float(data.get("blur_zone", self._blur_zone_value())))
             blur_setter = getattr(mover, "set_stationary_blur", None)
             if callable(blur_setter):
                 blur_setter(
@@ -13344,7 +13883,7 @@ class UiWorker(threading.Thread):
                 0.0, step_max - step_worker.step_interval
             )
         if mover is not None:
-            mover.small_step_post_attack_seconds = max(0.20, min(
+            mover.small_step_post_attack_seconds = max(0.70, min(
                 5.00,
                 float(data.get("small_step_post_attack_seconds", 0.70)),
             ))
@@ -13551,6 +14090,12 @@ class UiWorker(threading.Thread):
                 self._blurred_anchor_var.set(bool(
                     data.get("blurred_anchor_enabled", False)
                 ))
+            # 范围桩 范围 and the 组合攻击 order travel the same way: a missing key
+            # keeps the build's own default (0.045 / 顺序).
+            if hasattr(self, "_blur_zone_control"):
+                self._set_blur_zone_value(data.get("blur_zone"))
+            if hasattr(self, "_combo_attack_order_control"):
+                self._set_combo_attack_order(data.get("combo_attack_order", 0))
             # Migrate old ``interval + random_gap`` values into the new
             # explicit inclusive interval range.  A legacy 0.90 + 0.10s
             # setting therefore becomes 0.90–1.00s with identical timing.
@@ -14253,12 +14798,10 @@ class UiWorker(threading.Thread):
         timed_note = self._timed_logout_remaining_text()
         if timed_note:
             notes.append(timed_note)
-        # 本地测谎 service state (started with the app, stopped with it): the
-        # operator asked for this hint on the 图层校准与巡逻 panel.  ONE sentence,
-        # replaced as the state changes - never appended twice.
+        # 本地测谎 service state has its own fixed label below the normal hint.
+        # This lets success/failure colour only the service sentence, rather
+        # than recolouring the operator guidance beside it.
         service_note = self._local_lie_service_note()
-        if service_note:
-            notes.append(service_note)
         # One sentence only: the service note already says 本地测谎未开通 while
         # 本地测谎 is the supervisor's target, so this only covers the case where the
         # radio is greyed but that note is empty.  It is derived from the ACCESS
@@ -14270,15 +14813,26 @@ class UiWorker(threading.Thread):
         self.last_dingtalk_status = dingtalk_note
         self.last_timed_logout_status = timed_note
         self._local_lie_service_hint_shown = service_note
-        # The first-panel guidance already ends in Chinese punctuation.  Joining
-        # its appended service state with " · " left a dangling-looking dot at
-        # the wrap boundary; reserve that separator for note-to-note joins.
+        # The first-panel guidance already ends in Chinese punctuation.  Keep
+        # the local service state out of this line: it has its own coloured
+        # label, while the other panel notes still join here as before.
         text = (
             f"{base} {self.DINGTALK_NOTE_SEP.join(notes)}"
             if base and notes else (base or self.DINGTALK_NOTE_SEP.join(notes))
         )
+        service_foreground = "#202020"
+        if "启动成功" in service_note:
+            service_foreground = "#17803d"
+        elif "启动失败" in service_note:
+            service_foreground = "#b42318"
         try:
-            label.configure(text=text)
+            label.configure(text=text, foreground="#202020")
+            service_label = getattr(self, "_control_status_service", None)
+            if service_label is not None:
+                service_label.configure(
+                    text=service_note,
+                    foreground=service_foreground,
+                )
         except Exception:  # noqa: BLE001 - a hint is cosmetic
             LOG.debug("面板提示: could not be painted", exc_info=True)
             return

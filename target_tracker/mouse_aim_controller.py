@@ -41,6 +41,8 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+from math import hypot, sin
+import random
 from threading import Lock, Thread
 from time import monotonic, sleep
 # ---------------------------------------------------------------------------
@@ -317,6 +319,9 @@ class MouseAimController:
         use_sendinput: bool = False,
         dead_band_px: float = 0.0,
         target_stale_seconds: float = 0.75,
+        motion_profile: str = "linear",
+        acceleration_px_s2: float = 9000.0,
+        deceleration_px_s2: float = 10000.0,
     ) -> None:
         if video_width <= 0 or video_height <= 0:
             raise ValueError("video size must be positive")
@@ -332,6 +337,16 @@ class MouseAimController:
         self._use_sendinput = use_sendinput
         self._dead_band_px = max(0.0, float(dead_band_px))
         self._target_stale_seconds = max(0.05, float(target_stale_seconds))
+        # ``human`` is used by the live auto-lie pass.  It keeps the bounded
+        # acceleration/braking of ``eased`` but also takes a gently curved
+        # route, adds restrained low-frequency jitter and may make one small
+        # overshoot/correction before settling at a static point.
+        profile = str(motion_profile or "linear").casefold()
+        self._motion_profile = (
+            profile if profile in {"linear", "eased", "human"} else "linear"
+        )
+        self._acceleration_px_s2 = max(1.0, float(acceleration_px_s2))
+        self._deceleration_px_s2 = max(1.0, float(deceleration_px_s2))
 
         self._lock = Lock()
         self._target: _TargetSample | None = None
@@ -339,6 +354,21 @@ class MouseAimController:
         self._enabled = bool(enabled)
         self._closed = False
         self._last_cursor: tuple[float, float] | None = None
+        self._smooth_speed_px_s = 0.0
+        self._last_motion_at: float | None = None
+        # ``human`` profile state.  It belongs to the controller thread only;
+        # target samples are still protected by ``_lock`` above.
+        self._human_rng = random.SystemRandom()
+        self._human_goal: tuple[float, float] | None = None
+        self._human_active_goal: tuple[float, float] | None = None
+        self._human_start_distance = 0.0
+        self._human_curve_sign = 1.0
+        self._human_curve_px = 0.0
+        self._human_jitter_px = 0.0
+        self._human_next_jitter_at = 0.0
+        self._human_velocity = (0.0, 0.0)
+        self._human_overshoot_used = False
+        self._human_overshooting = False
         self._toggle_was_down = False
         self._suppressed_by_exclusive = False
 
@@ -509,6 +539,8 @@ class MouseAimController:
         # at the edge").  The producer (the live pass) pushes on every followed
         # frame, so a gap this long only happens when it stopped following.
         if monotonic() - sample.pushed_at > self._target_stale_seconds:
+            if self._motion_profile == "human":
+                self._reset_human_motion()
             return
 
         if sample.screen_space:
@@ -522,7 +554,11 @@ class MouseAimController:
             if mapped is None:
                 return  # region 尚未就绪：不动
             screen_x, screen_y = self._clamp_to_screen(*mapped)
-        if not sample.immediate and self._dead_band_px > 0.0:
+        if (
+            not sample.immediate
+            and self._motion_profile != "human"
+            and self._dead_band_px > 0.0
+        ):
             # 悬停：光标已经在目标上就不再下发移动指令。用真实光标位置判断
             # （而不是上一次下发的坐标），这样用户手动挪开、或游戏自己移动
             # 光标之后会自动重新对齐。
@@ -532,21 +568,210 @@ class MouseAimController:
                 offset_y = screen_y - current[1]
                 if (offset_x * offset_x + offset_y * offset_y) ** 0.5 \
                         <= self._dead_band_px:
+                    if self._motion_profile == "eased":
+                        self._smooth_speed_px_s = 0.0
+                        self._last_motion_at = monotonic()
                     return
         with self._lock:
             previous = self._last_cursor
+        # A live auto-lie pass may begin with no prior controller movement.
+        # Seed the first eased segment from the REAL cursor rather than sending
+        # that first target straight to SetCursorPos.
+        if previous is None and not sample.immediate:
+            previous = self._read_cursor()
         if previous is not None and not sample.immediate:
             delta_x = screen_x - previous[0]
             delta_y = screen_y - previous[1]
             distance = (delta_x * delta_x + delta_y * delta_y) ** 0.5
-            if distance > self._max_step_px:
-                ratio = self._max_step_px / distance
+            if self._motion_profile == "human":
+                next_point = self._next_human_point(
+                    previous, (screen_x, screen_y), monotonic()
+                )
+                if next_point is None:
+                    return
+                screen_x, screen_y = next_point
+            elif self._motion_profile == "eased":
+                now = monotonic()
+                last_motion_at = self._last_motion_at
+                dt = self._interval if last_motion_at is None else max(
+                    0.001, min(0.10, now - last_motion_at)
+                )
+                # The stopping-speed bound makes the pointer brake as it
+                # reaches the answer: v^2 = 2 * deceleration * distance.
+                stopping_speed = (2.0 * self._deceleration_px_s2 * distance) ** 0.5
+                wanted_speed = min(self._max_step_px / self._interval, stopping_speed)
+                self._smooth_speed_px_s = min(
+                    wanted_speed,
+                    self._smooth_speed_px_s + self._acceleration_px_s2 * dt,
+                )
+                max_step = min(distance, max(1.0, self._smooth_speed_px_s * dt))
+            else:
+                max_step = self._max_step_px
+            if self._motion_profile != "human" and distance > max_step:
+                ratio = max_step / distance
                 screen_x = previous[0] + delta_x * ratio
                 screen_y = previous[1] + delta_y * ratio
+
+        # A direct/immediate caller deliberately retains the old teleport
+        # contract.  Smooth callers retain a timing anchor even when the
+        # target is already within their dead band on the next tick.
+        if not sample.immediate:
+            self._last_motion_at = monotonic()
 
         if self._move_cursor(screen_x, screen_y):
             with self._lock:
                 self._last_cursor = (screen_x, screen_y)
+
+    def _reset_human_motion(self) -> None:
+        """Forget a completed/stale human path without affecting other profiles."""
+
+        self._human_goal = None
+        self._human_active_goal = None
+        self._human_start_distance = 0.0
+        self._human_velocity = (0.0, 0.0)
+        self._human_overshoot_used = False
+        self._human_overshooting = False
+        self._smooth_speed_px_s = 0.0
+        self._last_motion_at = monotonic()
+
+    def _next_human_point(
+        self,
+        previous: tuple[float, float],
+        final_goal: tuple[float, float],
+        now: float,
+    ) -> tuple[float, float] | None:
+        """Return one curved, accelerate/brake step towards ``final_goal``.
+
+        A new material target creates one route rather than randomising every
+        120 Hz tick.  That makes the curve continuous.  The low-frequency
+        jitter is deliberately capped at a couple of pixels and fades near the
+        endpoint, so it reads as a hand correction rather than vibration.
+        """
+
+        old_goal = self._human_goal
+        goal_changed = (
+            old_goal is None
+            or hypot(final_goal[0] - old_goal[0], final_goal[1] - old_goal[1]) > 12.0
+        )
+        if goal_changed:
+            initial_distance = hypot(
+                final_goal[0] - previous[0], final_goal[1] - previous[1]
+            )
+            self._human_goal = final_goal
+            self._human_active_goal = final_goal
+            self._human_start_distance = max(1.0, initial_distance)
+            self._human_curve_sign = -1.0 if self._human_rng.random() < 0.5 else 1.0
+            self._human_curve_px = min(22.0, max(3.0, initial_distance * 0.055))
+            self._human_jitter_px = 0.0
+            self._human_next_jitter_at = now
+            self._human_overshoot_used = False
+            self._human_overshooting = False
+
+        active_goal = self._human_active_goal or final_goal
+        final_distance = hypot(
+            final_goal[0] - previous[0], final_goal[1] - previous[1]
+        )
+        active_dx = active_goal[0] - previous[0]
+        active_dy = active_goal[1] - previous[1]
+        active_distance = hypot(active_dx, active_dy)
+
+        # One small optional overshoot occurs only on a long, stable approach.
+        # Server points that keep moving normally replace the goal before this
+        # threshold is reached, so their tracking stays responsive.
+        if (
+            not self._human_overshoot_used
+            and self._human_start_distance >= 90.0
+            and final_distance <= 18.0
+            and final_distance > self._dead_band_px
+            and self._human_rng.random() < 0.42
+        ):
+            direction_x = (final_goal[0] - previous[0]) / max(final_distance, 0.001)
+            direction_y = (final_goal[1] - previous[1]) / max(final_distance, 0.001)
+            overshoot = self._human_rng.uniform(4.0, 10.0)
+            active_goal = (
+                final_goal[0] + direction_x * overshoot,
+                final_goal[1] + direction_y * overshoot,
+            )
+            self._human_active_goal = active_goal
+            self._human_overshoot_used = True
+            self._human_overshooting = True
+            active_dx = active_goal[0] - previous[0]
+            active_dy = active_goal[1] - previous[1]
+            active_distance = hypot(active_dx, active_dy)
+        elif self._human_overshooting and active_distance <= 2.5:
+            # The overshoot was reached: make one short correction to the real
+            # answer, with only a trace of the original curve left.
+            self._human_active_goal = final_goal
+            self._human_overshooting = False
+            self._human_curve_px = min(self._human_curve_px, 1.5)
+            active_goal = final_goal
+            active_dx = active_goal[0] - previous[0]
+            active_dy = active_goal[1] - previous[1]
+            active_distance = hypot(active_dx, active_dy)
+
+        if (
+            not self._human_overshooting
+            and final_distance <= self._dead_band_px
+        ):
+            self._reset_human_motion()
+            return None
+        if active_distance <= 0.001:
+            return active_goal
+
+        unit_x = active_dx / active_distance
+        unit_y = active_dy / active_distance
+        normal_x, normal_y = -unit_y, unit_x
+        progress_remaining = min(1.0, active_distance / self._human_start_distance)
+        # The sine curve is zero at both route ends and greatest in the middle.
+        curve_offset = (
+            self._human_curve_sign
+            * self._human_curve_px
+            * sin(3.141592653589793 * progress_remaining)
+        )
+        if now >= self._human_next_jitter_at:
+            self._human_jitter_px = self._human_rng.uniform(-1.4, 1.4)
+            self._human_next_jitter_at = now + self._human_rng.uniform(0.045, 0.11)
+        jitter_scale = min(1.0, active_distance / 45.0)
+        virtual_goal = (
+            active_goal[0] + normal_x * (curve_offset + self._human_jitter_px * jitter_scale),
+            active_goal[1] + normal_y * (curve_offset + self._human_jitter_px * jitter_scale),
+        )
+        move_dx = virtual_goal[0] - previous[0]
+        move_dy = virtual_goal[1] - previous[1]
+        move_distance = hypot(move_dx, move_dy)
+        if move_distance <= 0.001:
+            return virtual_goal
+        move_unit_x, move_unit_y = move_dx / move_distance, move_dy / move_distance
+
+        last_motion_at = self._last_motion_at
+        dt = self._interval if last_motion_at is None else max(
+            0.001, min(0.10, now - last_motion_at)
+        )
+        stopping_speed = (2.0 * self._deceleration_px_s2 * active_distance) ** 0.5
+        max_speed = self._max_step_px / self._interval
+        desired_speed = min(max_speed, stopping_speed)
+        desired_vx, desired_vy = move_unit_x * desired_speed, move_unit_y * desired_speed
+        velocity_x, velocity_y = self._human_velocity
+        delta_vx, delta_vy = desired_vx - velocity_x, desired_vy - velocity_y
+        delta_speed = hypot(delta_vx, delta_vy)
+        current_speed = hypot(velocity_x, velocity_y)
+        rate_limit = (
+            self._deceleration_px_s2 if desired_speed < current_speed
+            else self._acceleration_px_s2
+        ) * dt
+        if delta_speed > rate_limit > 0.0:
+            scale = rate_limit / delta_speed
+            delta_vx *= scale
+            delta_vy *= scale
+        velocity_x += delta_vx
+        velocity_y += delta_vy
+        self._human_velocity = (velocity_x, velocity_y)
+        step = min(active_distance, max(0.75, hypot(velocity_x, velocity_y) * dt))
+        self._last_motion_at = now
+        return (
+            previous[0] + move_unit_x * step,
+            previous[1] + move_unit_y * step,
+        )
 
     def _handle_toggle_key(self) -> None:
         down = bool(user32.GetAsyncKeyState(self._toggle_key) & 0x8000)

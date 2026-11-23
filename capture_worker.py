@@ -430,6 +430,30 @@ class CaptureWorker(threading.Thread):
         self.debug_draw_regions = debug_draw_regions
         self.debug_minimap_fallback = debug_minimap_fallback
 
+    def set_lie_interval(self, seconds: float) -> None:
+        """Choose the cadence a lie pass is fed at while it holds its event.
+
+        The local auto-lie service accepts ``frame_standard`` 3..7 and is fed at
+        the matching rate (assistant.py sets 7 fps for 本地测谎 and the normal
+        5 fps otherwise), so this value is changed per pass rather than fixed at
+        construction.  It can never be SLOWER than the ordinary capture: the
+        clamp keeps the boost a boost, and ``active_interval()`` falls back to
+        ``self.interval`` the moment the pass clears its event.
+        """
+
+        try:
+            value = float(seconds)
+        except (TypeError, ValueError):
+            return
+        interval = max(0.02, min(value, self.interval))
+        if abs(interval - self.lie_interval) <= 1e-6:
+            return
+        self.lie_interval = interval
+        self.log.info(
+            "capture: lie-pass interval set to %.3fs (%s fps); normal %.3fs",
+            interval, f"{1.0 / interval:.1f}", self.interval,
+        )
+
     def active_interval(self) -> float:
         # The lie-pass cadence has the highest priority: a pass
         # needs ~30 fps while it drives the cursor.

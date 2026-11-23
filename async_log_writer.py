@@ -220,7 +220,7 @@ class _BatchRotatingFileHandler(RotatingFileHandler):
             # Do not call logging from a writer failure: doing so would enqueue
             # into the same failed channel recursively.
             try:
-                sys.stderr.write("MoonEclipse async log write failed; retrying batch\n")
+                sys.stderr.write("HoneyChat async log write failed; retrying batch\n")
             except Exception:
                 pass
             return False
@@ -386,7 +386,7 @@ class AsyncBatchLogWriter:
                 self._drop_note = ""
             try:
                 sys.stderr.write(
-                    "MoonEclipse async log dropped %d records after %d failed "
+                    "HoneyChat async log dropped %d records after %d failed "
                     "writes; continuing\n" % (len(batch), failures)
                 )
             except Exception:

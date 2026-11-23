@@ -1,4 +1,4 @@
-# TodoHelper
+# HoneyChat
 
 TodoHelper is a Windows desktop companion for recorded minimap patrols. It combines a compact Chinese interface, shared screen capture, map-aware movement, configurable attacks and consumables, alerts, recovery tools, and optional quick-message/trade helpers.
 
@@ -10,12 +10,12 @@ Two packages are published for each version:
 
 | Package | Audience | Start |
 | --- | --- | --- |
-| `MoonEclipse-<version>.zip` | normal package, needs a Python environment | extract, run `安装.bat` once, then `启动助手.bat` |
-| `MoonEclipse-release-<version>.zip` | standalone package, no Python installation | extract, run `启动助手.bat` |
+| `HoneyChat-<version>.zip` | normal package, needs a Python environment | extract, run `安装.bat` once, then `启动助手.bat` |
+| `HoneyChat-release-<version>.zip` | standalone package, no Python installation | extract, run `启动助手.bat` |
 
 Normal package:
 
-1. Extract the newest `MoonEclipse-<version>.zip` to a normal writable folder.
+1. Extract the newest `HoneyChat-<version>.zip` to a normal writable folder.
 2. Run `安装.bat` once. Approve the single Windows permission prompt when requested.
 3. Run `启动助手.bat`.
 
@@ -24,7 +24,7 @@ the server issues one unified license type and the desktop does not gate
 features by an edition label. Legacy signed NORMAL/NP documents remain valid
 only for compatibility.
 
-The operator's `MoonEclipse` installer (`installer/MoonEclipseInstaller.exe`)
+The operator's `HoneyChat` installer (`installer/HoneyChatInstaller.exe`)
 does both steps at once: it asks for the activation code when the chosen folder
 is new, validates it, downloads the newest package, and — after extracting — binds
 the code to this PC and writes the signed `auth.json` into the install root plus
@@ -39,7 +39,7 @@ first start.
 
 Standalone package:
 
-1. Extract the whole `MoonEclipse-release-<version>.zip` folder — the executable needs the files beside it, so running `MoonEclipse.exe` alone is not supported.
+1. Extract the whole `HoneyChat-release-<version>.zip` folder — the executable needs the files beside it, so running `HoneyChat.exe` alone is not supported.
 2. Run `启动助手.bat` and approve the Windows permission prompt. The launcher is hidden and requests administrator rights, because the assistant must run at the same privilege level as the game or Windows silently drops injected keys.
 3. If the assistant does not appear, run `诊断启动.bat` (`diagnose_start.bat`); it keeps its console window open and prints the startup error.
 
@@ -47,7 +47,69 @@ The standalone package starts no console window and needs no `安装.bat`: it ca
 
 If a required library is missing, the normal package repairs itself: the hidden launcher writes the traceback to `assistant-launch-error.log`, runs `安装.bat` once automatically, and starts the assistant again in a fresh process. A failed automatic install leaves the log and a message box instead of a silent start.
 
-The update icon in the title bar turns green when the activation server announces a newer version; hovering shows that version's 更新说明, and clicking opens the **更新** window (v1.3.50). That window lists every version the operator offers — the announced one first — with its 更新说明, and each row has **仅下载保存** (the ZIP is downloaded into `<root>\版本` and kept) and **下载并安装** (the supervisor installs that copy; the library copy stays). An older version can be listed and installed on purpose: the picked version is the authority, not the newest, and a rollback row does not light the title-bar icon. The download comes from that version's 更新链接 record (netdisk share); the archive is verified before anything is unpacked. A fixed packaged helper (`todohelper_update.ps1`) waits for the current process to exit, clears any other assistant instance that still holds the packaged files or the single-instance mutex, installs the ZIP, preserves `user_config.json`, removes the consumed ZIP, and restarts the app through `MoonEclipse.exe`, then `launch_assistant.vbs`, then `启动助手.bat`, retrying once and logging the PID it started. It is the same reusable process for normal and standalone releases; no update-specific script is generated. Normal and EXE packages only replace their own format. **导入配置** is deliberately separate from package updates: it validates the selected JSON, stops patrol, atomically replaces the live configuration in a background task, then redraws the user-owned panels in the current assistant. The status line shows `↻ 正在刷新导入配置…` while this happens; it does not need a manual restart.
+The update icon in the title bar turns green when the activation server announces a newer version; hovering shows that version's 更新说明, and clicking opens the **更新** window (v1.3.50). That window lists every version the operator offers — the announced one first — with its 更新说明, and each row has **仅下载保存** (the ZIP is downloaded into `<root>\版本` and kept) and **下载并安装** (the supervisor installs that copy; the library copy stays). An older version can be listed and installed on purpose: the picked version is the authority, not the newest, and a rollback row does not light the title-bar icon. The download comes from that version's 更新链接 record (netdisk share); the archive is verified before anything is unpacked. A fixed packaged helper (`todohelper_update.ps1`) waits for the current process to exit, clears any other assistant instance that still holds the packaged files or the single-instance mutex, installs the ZIP, preserves `user_config.json`, removes the consumed ZIP, and restarts the app through `HoneyChat.exe`, then `launch_assistant.vbs`, then `启动助手.bat`, retrying once and logging the PID it started. It is the same reusable process for normal and standalone releases; no update-specific script is generated. Normal and EXE packages only replace their own format. **导入配置** is deliberately separate from package updates: it validates the selected JSON, stops patrol, atomically replaces the live configuration in a background task, then redraws the user-owned panels in the current assistant. The status line shows `↻ 正在刷新导入配置…` while this happens; it does not need a manual restart.
+
+### Current release behavior (v1.3.65 – v1.3.73)
+
+- **The product is named HoneyChat.** `MoonEclipse` was replaced everywhere the
+  operator or Windows sees it: the window title, `HoneyChat.exe`,
+  `HoneyChatInstaller.exe`, `启动助手.bat` / `launch_assistant.vbs` / `安装.bat`,
+  the single-instance mutex, `single-instance.log`, the log banner and the
+  packaging scripts (zips are `HoneyChat-<version>.zip` /
+  `HoneyChat-release-<version>.zip`).  The OLD names stay in every *recognition*
+  list - `package_format`, `ARCHIVE_ENTRY_POINTS`, `IMAGE_NAME_PREFIXES`, the
+  assistant process sweep, the local-lie "own image" guard, the update package
+  regex and `MOONECLIPSE_KEEP_CONSOLE` - so an installation made before the
+  rename is still recognised, still updatable, and a diagnostic launcher made
+  for the old name still keeps its console.  The stored map-recording format id
+  `mooneclipse-map` is deliberately unchanged: existing recordings carry it.
+- **范围桩 has a configurable 范围.**  Its own row (延时回桩 leads it, then the
+  范围桩 tick and `范围`) carries a numeric field that shows thousandths of the
+  normalised minimap X: **15 … 200 in steps of 5**, i.e. ±0.015 … ±0.200.  The
+  default is **45 = ±0.045** (it was a hard-coded ±0.030).  The bounds live in
+  `movement_worker` (`STATIONARY_ATTACK_BLUR_ZONE_MIN/MAX`) and the panel reads
+  them from there, so the field can never offer a value the worker would clamp.
+  The worker keeps the value as an instance field (`set_stationary_blur_zone()`
+  drops a pending per-leg offset target), so a change applies to the next
+  correction without a restart.  The caption and the number grey out together
+  with the tick outside 站桩/双桩, like every other gated row.
+- **组合攻击 has an order mode: 顺序 / 乱序.**  It is an ENUM CELL, not a
+  drop-down and not a row of radio buttons: the cell shows the active option and
+  **left click advances, right click goes back** (wheel does the same), the way
+  the numeric cells next to it step.  `乱序` shuffles the order of ONE round -
+  the three runs keep their own 次 counts, only which run plays first/second/
+  third changes, and a new shuffle is drawn when the next round starts.  The
+  value is stored as `combo_attack_order` (0 = 顺序, 1 = 乱序) and reaches the
+  scheduler through `ComboAttackPlan.configure(..., order=)`.
+- **本地测谎 is fed at 7 fps while a pass runs.**  The vendor's `frame_standard`
+  contract is 3…7, so a local pass now asks for **7** and the SHARED capture is
+  boosted to `1/7 s` for exactly that pass: `capture_worker.set_lie_interval()`
+  + the existing `lie_capture_event`, which the pass raises on start and clears
+  on stop, at which point the ordinary 0.20 s (5 fps) cadence returns.  Cloud
+  passes are untouched (still 5 fps, no 3…7 contract).  Nothing frame-counted
+  can be mis-timed by the boost: the pass pauses patrol, and the stall/climb/
+  layer watchdogs all bail out on `not patrol_enabled`; the HUD crop keeps its
+  own wall-clock 0.20 s gate, so only the full-client capture rate changes.
+- **The lie detector is back to the v1.3.65/v1.3.67 behaviour.**  One sighting of
+  the grey `#c9ced0` block (tolerance ±14) is the alarm; the experimental
+  "谎言探测仪 dialog signature" confirmation and its wider ±20 tolerance were
+  removed again (they fired on map transitions and answered far more captchas
+  than the character really saw).
+- **No command windows.**  Every console child (Chinese OCR/Tesseract,
+  `tasklist`, `taskkill`, the CIM reads behind the device fingerprint, the
+  update helper, the startup probe) is spawned with `CREATE_NO_WINDOW`, and
+  `console_hide.apply_console_policy()` at startup hides the console inherited
+  from a launcher plus any stray console window whose command line belongs to
+  this installation.  `HONEYCHAT_KEEP_CONSOLE=1` (set by 诊断启动.bat /
+  diagnose_start.bat) keeps the diagnostic console.
+- **补给 is hidden.**  `UiWorker.SUPPLY_BUTTON_VISIBLE = False`: the 附加功能
+  panel no longer builds the button (the module, its worker and the calibration
+  code stay in the tree).
+- **The protected build's requirement check knows local namespace packages.**
+  `target_tracker/` has no `__init__.py`, and the checker treated that as a
+  missing pip requirement, tried to install a package with that name and failed
+  the whole build.  It now recognises `foo.py`, `foo/__init__.py` and a folder
+  of modules, and parses every file of the last shape.
 
 ### Current release behavior (v1.3.53 – v1.3.63)
 
@@ -68,7 +130,7 @@ The update icon in the title bar turns green when the activation server announce
     bare-root candidate; a folder must hold the vendor launcher or a non-app
     executable);
   * `_binary_names()` and `_service_pids()` exclude this program's own image names
-    (`MoonEclipse.exe`, `TodoHelper.exe`, `python.exe`, `pythonw.exe`,
+    (`HoneyChat.exe`, `TodoHelper.exe`, `python.exe`, `pythonw.exe`,
     `sys.executable`) and the current pid;
   * every pid is verified by **executable path** (pywin32 sweep, then `psutil`), and
     nothing is killed by image name any more — no path-verified pid means nothing is
@@ -102,7 +164,7 @@ The update icon in the title bar turns green when the activation server announce
   stamped clean at shutdown; a run that ends without that stamp appends one line to
   `work\unclean-exits.log` (time, version, old pid, and the last line of
   `assistant.log`, which is usually where it died). Native faults also get a
-  minidump (`HKLM\…\LocalDumps\MoonEclipse.exe` → `work\dumps`, `DumpType=1`,
+  minidump (`HKLM\…\LocalDumps\HoneyChat.exe` → `work\dumps`, `DumpType=1`,
   `DumpCount=3`) and the Tk watchdog (`UiHangWatchdog`, 3.5 s) dumps all threads to
   `work\ui_hang_trace.log` before Windows' own 5 s "not responding" test.
 - **A skill cast no longer reads as "stuck on a rope".** `_skill_cast_in_flight()`
@@ -341,9 +403,9 @@ The update icon in the title bar turns green when the activation server announce
   packaged helper enumerates every assistant instance (process names plus the
   `startup_probe.py` command lines under the install root), waits for the
   calling PID with a two-minute budget, stops the rest, waits up to 10 s for
-  none to remain, retries a locked file for 20 s, launches `MoonEclipse.exe` →
+  none to remain, retries a locked file for 20 s, launches `HoneyChat.exe` →
   `launch_assistant.vbs` → `start_assistant.bat` / `启动助手.bat` with
-  `-PassThru`, judges that PID (the old single name scan reported "no MoonEclipse
+  `-PassThru`, judges that PID (the old single name scan reported "no HoneyChat
   process" while the app was alive), retries the launch once, and reports a real
   failure in a popup that closes by itself.  A second instance held
   `Local\TodoHelper.Singleton.v1`, so the fresh copy exited silently — that is
@@ -751,7 +813,7 @@ operator: the 被撞反击 reaction and the automatic lie pass.
   the selected root's `助手配置` first, then the older build's
   `<selected>\app\助手配置`, then the shared `<parent>\助手配置` a ZIP-extracted
   package fell back to (e.g. `Desktop\助手配置` for
-  `Desktop\MoonEclipse-release-1.2.274(2)`); that document is silently copied to
+  `Desktop\HoneyChat-release-1.2.274(2)`); that document is silently copied to
   the selected root (`installer: copied the activation profile … -> …`) so the
   installed app keeps its activation, and the shared parent copy is left alone.
   The code is taken from `license_settings.json` when the
@@ -954,7 +1016,7 @@ operator: the 被撞反击 reaction and the automatic lie pass.
   band.
 - **An update cannot close the app for a package it cannot install.** The
   archive's package root must carry the entry point of THIS installation
-  (`MoonEclipse.exe` for the standalone, `assistant.py` for the source layout);
+  (`HoneyChat.exe` for the standalone, `assistant.py` for the source layout);
   the mismatch is refused while the window is open, naming the ZIP that is
   required. `extract_package_helper` then runs the helper from the downloaded
   package, so a helper fix applies to the update that introduces it.
@@ -969,7 +1031,7 @@ operator: the 被撞反击 reaction and the automatic lie pass.
   and a **设备名** button (→ 名称已设置). The webhook may be a group robot
   (`oapi.dingtalk.com/robot/send?access_token=…`) or a 连接器 flow
   (`connector.dingtalk.com/webhook/…`); every message contains the keyword
-  `MoonEclipse`, is sent off the UI thread, coalesces the same event for 10 s,
+  `HoneyChat`, is sent off the UI thread, coalesces the same event for 10 s,
   and pushes 掉线 / 测谎 / 循环 when 消息 is selected. Docs live in the tooltips;
   the panel hint line carries only one short state such as `钉钉消息: 已开启`.
 - **定时下机 (timed log-off).** A selection next to 清理内存 with three
@@ -1073,7 +1135,7 @@ the activation service could not be completed. Technical categories remain in
 The most recently submitted code and its validation result are stored in the
 `license` section of `user_config.json`. The signed `auth.json` document is
 the actual local entitlement, kept in the selected install root's `助手配置`
-(`MOONECLIPSE_CONFIG_DIR` when the launcher sets it). Installed copies the
+(`HONEYCHAT_CONFIG_DIR` when the launcher sets it). Installed copies the
 operator upgrades with the separate installer never retype the code: the
 installer reads it from that profile (see *Current release behavior
 (v1.2.290 – v1.2.291)*). A verified rejected replacement code immediately
@@ -1263,8 +1325,8 @@ Auto reconnect is asset driven: the page signatures (`page_login_connect_target.
 `page_world_grid1/2_target.jpg`, `page_channel_grid1/2_target.jpg`) fix which window is on
 screen, `login_page_target.jpg` is the login page's colour reference, and
 `channel_number_templates_<size>.npz` recognises channel digits. All of them live in
-`recording-assets\`, which both packages ship (normal package: `MoonEclipse\recording-assets\`;
-standalone: `recording-assets\` beside `MoonEclipse.exe`).
+`recording-assets\`, which both packages ship (normal package: `HoneyChat\recording-assets\`;
+standalone: `recording-assets\` beside `HoneyChat.exe`).
 
 A Chinese install folder (`D:\蛇夫G\助手\…`) used to break this, because OpenCV's own file
 calls cannot open a non-ASCII path — every signature reported "missing" and the reconnect
@@ -1583,7 +1645,7 @@ The hover hint on the checkbox is the operator-facing warning: 建议在怪物�
 
 站桩攻击 holds the recorded spot with one atomic motion per correction: a short direction hold — the tiny step inside the inner band, a longer walk when the character is further out — followed immediately by one attack. The attack belongs to the correction, so a correction can never be the moment a beat is lost; corrections repeat until the marker is back inside its resting window, which is ±0.015 around the 桩 shifted 0.0075 toward the selected facing, with each side forced to be at least one marker **column** wide (the diamond quantises X to whole minimap pixels — see the v1.3.26 – v1.3.35 section). The correction target itself is always the real 桩. Spacing comes from the arbiter's own correction reservation (**0.60 s**, shared with 被撞反击) rather than from the shorter 0.30 s re-request interval, and that spacing only separates the corrections — it never creates a gap in which a beat is skipped. A drift is always walked back: the character never settles a pixel or two away from its 桩. Outside the last ±0.030X the character walks at normal speed, and only that final stretch uses the short, attack-carrying correction.
 
-**范围桩** (the checkbox on the 延时回桩 row, 站桩 / 双桩 only) widens that resting window to ±0.03, and each leg that genuinely needs a walk draws one offset goal inside it instead of returning to the identical spot. A knockback of one or two columns is then simply "still at the 桩" and is not answered with a walk. The window's centre remains the real anchor. When the corrections cannot move the marker at all — a rope — the decision hands the next frames to the 桩 Y rule and then pauses, instead of sending the same step and its attack for ever.
+**范围桩** (its own row, 站桩 / 双桩 only) widens that resting window to the configured 范围 (±0.045 by default, 0.015–0.200), and each leg that genuinely needs a walk draws one offset goal inside it instead of returning to the identical spot. A knockback of one or two columns is then simply "still at the 桩" and is not answered with a walk. The window's centre remains the real anchor. When the corrections cannot move the marker at all — a rope — the decision hands the next frames to the 桩 Y rule and then pauses, instead of sending the same step and its attack for ever.
 
 When a normal return walk starts outside the final approach band, it first waits
 for an already-running attack animation to finish. Sending its initial Left or
@@ -1637,7 +1699,7 @@ While **消息** is selected the three key events are pushed - **掉线**, **测
 DingTalk's 关键字 security requires:
 
 ```
-MoonEclipse Dev-PC 掉线 时间 2026-11-08 13:24:47
+HoneyChat Dev-PC 掉线 时间 2026-11-08 13:24:47
 ```
 
 The send runs on its own thread (a slow or unreachable DingTalk server can never
@@ -2018,7 +2080,7 @@ requested. When requested, the normal release command is:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\release_now.ps1 -SkipTests
 ```
 
-The release script advances `VERSION`, creates `release/MoonEclipse-<version>.zip`, and removes the previous release ZIP. Field testing is the normal validation path; do not run broad unit-test suites unless specifically requested.
+The release script advances `VERSION`, creates `release/HoneyChat-<version>.zip`, and removes the previous release ZIP. Field testing is the normal validation path; do not run broad unit-test suites unless specifically requested.
 
 Pass `-Version X.Y.Z` to publish an exact version without advancing it, and `-Minor` / `-Major` to move the second or first part.
 
@@ -2028,7 +2090,7 @@ The standalone package is built from that staged normal package afterwards, with
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build_protected_release.ps1 -Version X.Y.Z
 ```
 
-Run the two commands in that order: `release_now.ps1` prunes `MoonEclipse-*.zip`, which also matches the standalone package name. The standalone build mirrors the staged package's data layout, installs any missing build requirement automatically, compiles from inside the staged package, refuses to publish an executable that cannot import a bundled module, and writes `release/MoonEclipse-release-<version>.zip`.
+Run the two commands in that order: `release_now.ps1` prunes `HoneyChat-*.zip`, which also matches the standalone package name. The standalone build mirrors the staged package's data layout, installs any missing build requirement automatically, compiles from inside the staged package, refuses to publish an executable that cannot import a bundled module, and writes `release/HoneyChat-release-<version>.zip`.
 
 EXE releases are a packaging operation, not a debugging pass. Run the reusable build quietly and report only completion and the ZIP path. Do not inspect or relay build/debug output unless the operator reports a failed launch or another field problem and asks for investigation.
 
@@ -2046,7 +2108,7 @@ A version stays untagged while its source and its built package differ. The firs
 untagged; both packages were then rebuilt from the commit this table tags —
 `release/TodoHelper-1.2.112.zip` by `release_now.ps1` and
 `release/TodoHelper-release-1.2.112.zip` by `build_protected_release.ps1`, in that
-order, because the normal release prunes `MoonEclipse-*.zip` and would otherwise
+order, because the normal release prunes `HoneyChat-*.zip` and would otherwise
 remove a standalone package built first. The `1.2.105` – `1.2.111` packages were
 superseded and pruned, so their exact sources are not recoverable from a version
 number alone.
@@ -2340,7 +2402,7 @@ appears. Work through it in this order:
    worker**, and rebuild the console (`cd operator_console && npm ci && npm run build`)
    so the CT 卡 column exists for editing at all.
 4. The client only learns the card from a **reply**: after any server-side change,
-   restart MoonEclipse or press the caption ↻ refresh to force a heartbeat.
+   restart HoneyChat or press the caption ↻ refresh to force a heartbeat.
 
 The same rule applies to 测试API in 本地测谎: `测试API` refuses with
 `本地测谎启动中，请稍后再试` while the service is starting and with

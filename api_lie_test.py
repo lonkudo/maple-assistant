@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import logging
 import queue
+import random
 import threading
 import time
 from dataclasses import dataclass, field
@@ -68,6 +69,17 @@ FRAME_RESULT_STALL_SECONDS = 2.5
 BACKPRESSURE_REPORT_SECONDS = 1.0
 TEST_KEY = "LIE-LOCAL-TEST"
 MIMIC_NOTE = "本地模拟后端"
+
+# A live automatic pass starts its cursor introduction while the backend is
+# connecting.  The first server answer is deliberately held until this short
+# sequence has finished; it must never replace the introduction target halfway
+# through the visible movement.
+AUTO_LIE_ENTRY_DELAY_MIN_SECONDS = 1.0
+AUTO_LIE_ENTRY_DELAY_MAX_SECONDS = 2.0
+AUTO_LIE_ENTRY_EDGE_TIMEOUT_SECONDS = 1.25
+AUTO_LIE_ENTRY_CENTER_TIMEOUT_SECONDS = 1.25
+AUTO_LIE_ENTRY_REFRESH_SECONDS = 0.05
+AUTO_LIE_ENTRY_SETTLE_PX = 5.0
 
 
 @dataclass
@@ -175,6 +187,15 @@ class ApiLieTestWorker(threading.Thread):
         self._backend_opener = backend_opener
         self._aim: Any = None
         self._aim_suspended: Any = None
+        # Only automatic live passes call ``prepare_auto_lie_mouse_entry``.
+        # Standalone drills retain their direct API-answer behaviour.
+        self._auto_lie_entry_cancel = threading.Event()
+        self._auto_lie_entry_thread: Optional[threading.Thread] = None
+        self._auto_lie_entry_lock = threading.Lock()
+        self._auto_lie_entry_active = False
+        self._auto_lie_entry_ready = True
+        self._auto_lie_entry_pending_target: Optional[tuple[float, float]] = None
+        self._auto_lie_entry_first_target_buffered = False
         self._sleep = sleep
         self._stop_request = threading.Event()
         self._lock = threading.Lock()
@@ -337,9 +358,20 @@ class ApiLieTestWorker(threading.Thread):
 
             ensure_aim_path()
             _aim = aim_module()
-            self._aim = _aim.MouseAimController(int(image_width), int(image_height),
-                                                dead_band_px=6.0, confidence_threshold=0.0,
-                                                target_stale_seconds=1.0)
+            self._aim = _aim.MouseAimController(
+                int(image_width), int(image_height),
+                # The automatic pass has already converted its API reply to a
+                # physical screen point.  Follow it at 120 Hz with a bounded
+                # accelerate/brake profile instead of the former one-hop cursor
+                # jump.  A 2px settle band keeps an answered point still.
+                max_speed_px_s=2400.0,
+                dead_band_px=2.0,
+                confidence_threshold=0.0,
+                target_stale_seconds=1.0,
+                motion_profile="human",
+                acceleration_px_s2=9000.0,
+                deceleration_px_s2=10000.0,
+            )
             self._aim_suspended = _aim.claim_cursor(self._aim)
             self._aim.set_enabled(True, silent=True)
             LOG.warning("api test: 鼠标执行已开启 - the API's answer is driven into the client "
@@ -382,7 +414,29 @@ class ApiLieTestWorker(threading.Thread):
         screen_x: float,
         screen_y: float,
     ) -> None:
-        """Drive the already DPI-scaled physical desktop target immediately."""
+        """Follow an API target after the optional live-pass introduction."""
+
+        if not self.aim_enabled:
+            return
+        with self._auto_lie_entry_lock:
+            if self._auto_lie_entry_active and not self._auto_lie_entry_ready:
+                # The first result can arrive while the cursor is still moving
+                # through the selected edge/centre path.  Keep only the latest
+                # point: older 5-fps answers must never be replayed afterwards.
+                self._auto_lie_entry_pending_target = (
+                    float(screen_x), float(screen_y),
+                )
+                if not self._auto_lie_entry_first_target_buffered:
+                    self._auto_lie_entry_first_target_buffered = True
+                    LOG.info(
+                        "api test: first API mouse target buffered until "
+                        "the human entry path reaches its centre point"
+                    )
+                return
+        self._push_aim_target(float(screen_x), float(screen_y), state="api")
+
+    def _push_aim_target(self, screen_x: float, screen_y: float, *, state: str) -> None:
+        """Send one already DPI-scaled physical point to the smooth controller."""
 
         if not self.aim_enabled:
             return
@@ -394,16 +448,158 @@ class ApiLieTestWorker(threading.Thread):
             return
         try:
             # Do not remap a physical point through a client rectangle again.
-            # Immediate mode deliberately bypasses the viewer's dead band and
-            # speed limit: this is a short automatic takeover, not manual
-            # cursor following.
+            # The dedicated auto-lie profile follows it smoothly; each fresh
+            # server answer replaces the prior target before the next 120 Hz
+            # movement tick, so an obsolete path is never completed.
             self._aim.push_screen_target(
-                float(screen_x), float(screen_y), 1.0, "api", immediate=True
+                float(screen_x), float(screen_y), 1.0, state, immediate=False
             )
         except Exception:
             LOG.debug("api test: the aim push failed", exc_info=True)
 
+    @staticmethod
+    def _valid_screen_rect(value: object) -> Optional[tuple[float, float, float, float]]:
+        """Normalize a captured client rectangle without assuming 1366x768."""
+
+        if not isinstance(value, tuple) or len(value) != 4:
+            return None
+        try:
+            left, top, right, bottom = (float(part) for part in value)
+        except (TypeError, ValueError):
+            return None
+        if right - left < 40.0 or bottom - top < 40.0:
+            return None
+        return left, top, right, bottom
+
+    def prepare_auto_lie_mouse_entry(self, window_rect: object) -> bool:
+        """Start the one-off human cursor entry for an automatic live pass.
+
+        This is intentionally callable before ``Thread.start()``.  The UI
+        invokes it immediately after the grey-square event is accepted, while
+        this worker's backend handshake is still pending.  It owns the same
+        controller later used for server answers, so no second controller can
+        fight for the cursor during the hand-off.
+        """
+
+        if not self.aim_enabled:
+            return False
+        rect = self._valid_screen_rect(window_rect)
+        if rect is None:
+            LOG.info("api test: auto-lie mouse entry skipped; no usable client rectangle")
+            return False
+        with self._auto_lie_entry_lock:
+            if self._auto_lie_entry_active:
+                return True
+            self._auto_lie_entry_active = True
+            self._auto_lie_entry_ready = False
+            self._auto_lie_entry_pending_target = None
+            self._auto_lie_entry_first_target_buffered = False
+            self._auto_lie_entry_cancel.clear()
+        # Physical screen targets do not need capture dimensions.  Starting
+        # with 1x1 only satisfies the controller constructor and claims the
+        # exclusive cursor before the connection handshake begins.
+        self._start_aim(1, 1)
+        if self._aim is None:
+            with self._auto_lie_entry_lock:
+                self._auto_lie_entry_active = False
+                self._auto_lie_entry_ready = True
+            return False
+        thread = threading.Thread(
+            target=self._run_auto_lie_mouse_entry,
+            args=(rect,),
+            name="auto-lie-mouse-entry",
+            daemon=True,
+        )
+        self._auto_lie_entry_thread = thread
+        thread.start()
+        return True
+
+    def _run_auto_lie_mouse_entry(
+        self,
+        rect: tuple[float, float, float, float],
+    ) -> None:
+        """Delay, enter via a random edge, then hold in the central 20% square."""
+
+        left, top, right, bottom = rect
+        width, height = right - left, bottom - top
+        rng = random.SystemRandom()
+        inset = min(18.0, max(5.0, min(width, height) * 0.015))
+        span_x_low, span_x_high = left + inset, right - inset
+        span_y_low, span_y_high = top + inset, bottom - inset
+        edge = rng.choice(("top", "right", "bottom", "left"))
+        if edge == "top":
+            edge_target = (rng.uniform(span_x_low, span_x_high), top + inset)
+        elif edge == "right":
+            edge_target = (right - inset, rng.uniform(span_y_low, span_y_high))
+        elif edge == "bottom":
+            edge_target = (rng.uniform(span_x_low, span_x_high), bottom - inset)
+        else:
+            edge_target = (left + inset, rng.uniform(span_y_low, span_y_high))
+        centre_target = (
+            rng.uniform(left + width * 0.40, left + width * 0.60),
+            rng.uniform(top + height * 0.40, top + height * 0.60),
+        )
+        delay = rng.uniform(
+            AUTO_LIE_ENTRY_DELAY_MIN_SECONDS,
+            AUTO_LIE_ENTRY_DELAY_MAX_SECONDS,
+        )
+        LOG.info(
+            "api test: auto-lie human mouse entry prepared: delay=%.2fs "
+            "edge=%s edge_target=(%.0f,%.0f) centre_target=(%.0f,%.0f)",
+            delay, edge, edge_target[0], edge_target[1],
+            centre_target[0], centre_target[1],
+        )
+        try:
+            if self._auto_lie_entry_cancel.wait(delay):
+                return
+            self._drive_auto_lie_entry_target(
+                edge_target, "auto-lie-entry-edge", AUTO_LIE_ENTRY_EDGE_TIMEOUT_SECONDS,
+            )
+            if self._auto_lie_entry_cancel.is_set():
+                return
+            self._drive_auto_lie_entry_target(
+                centre_target, "auto-lie-entry-centre", AUTO_LIE_ENTRY_CENTER_TIMEOUT_SECONDS,
+            )
+        finally:
+            with self._auto_lie_entry_lock:
+                self._auto_lie_entry_ready = True
+                self._auto_lie_entry_active = False
+                pending = self._auto_lie_entry_pending_target
+                self._auto_lie_entry_pending_target = None
+            if not self._auto_lie_entry_cancel.is_set() and pending is not None:
+                LOG.info("api test: applying buffered first API mouse target after entry path")
+                self._push_aim_target(pending[0], pending[1], state="api")
+
+    def _drive_auto_lie_entry_target(
+        self,
+        target: tuple[float, float],
+        state: str,
+        timeout: float,
+    ) -> None:
+        """Keep an entry target fresh until reached or its short bounded timeout."""
+
+        deadline = time.monotonic() + max(0.1, float(timeout))
+        while not self._auto_lie_entry_cancel.is_set():
+            self._push_aim_target(target[0], target[1], state=state)
+            cursor = None
+            try:
+                cursor = self._aim._read_cursor() if self._aim is not None else None
+            except Exception:
+                pass
+            if cursor is not None:
+                dx, dy = target[0] - cursor[0], target[1] - cursor[1]
+                if (dx * dx + dy * dy) ** 0.5 <= AUTO_LIE_ENTRY_SETTLE_PX:
+                    return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                LOG.info("api test: %s timed out; advancing entry path", state)
+                return
+            self._auto_lie_entry_cancel.wait(
+                min(AUTO_LIE_ENTRY_REFRESH_SECONDS, remaining)
+            )
+
     def _stop_aim(self) -> None:
+        self._auto_lie_entry_cancel.set()
         if self._aim is None:
             return
         try:

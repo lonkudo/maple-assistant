@@ -163,7 +163,7 @@ def find_service_root(app_root: Path | str) -> Optional[Path]:
     The install root is NEVER a service folder.  ``BINARY_PATTERNS`` ends with
     ``*.exe``, so the old third candidate made the app's own folder match as soon
     as the vendor package was missing (``release_now.ps1`` does not ship it): the
-    "service binaries" then were ``MoonEclipse.exe`` itself, and a start attempt
+    "service binaries" then were ``HoneyChat.exe`` itself, and a start attempt
     launched a second copy of the assistant - the app vanished without a
     traceback, which reads exactly like a flash close.  A candidate now has to hold
     a vendor artefact: the package's own launcher, or an executable that is not
@@ -413,7 +413,7 @@ def _pid_is_service_binary(pid: int, image: str, root: Path, own: set[str],
     """Whether ``pid``/``image`` is a vendor process of ``root`` - never us.
 
     Path verification is the whole point of this check: an image NAME is not
-    evidence (``python.exe``/``MoonEclipse.exe``/a same-named copy in another
+    evidence (``python.exe``/``HoneyChat.exe``/a same-named copy in another
     folder all match one), and killing by name is how this feature could vanish
     its own host process.
     """
@@ -500,14 +500,14 @@ def _own_image_names() -> set[str]:
     """Image names that are THIS program, never the vendor service.
 
     ``BINARY_PATTERNS`` ends with a bare ``*.exe``, so any folder sweep can pick
-    up the assistant itself (``MoonEclipse.exe`` in a frozen deployment, the
+    up the assistant itself (``HoneyChat.exe`` in a frozen deployment, the
     interpreter in a source one).  Treating it as a "service binary" is what let a
     start attempt launch a second copy of the app, and what let a stop send a
     SIGTERM to the app's own pid - both look like a flash close with no trace.
     """
 
-    names = {"mooneclipse.exe", "todohelper.exe", "mapleassistant.exe",
-             "python.exe", "pythonw.exe"}
+    names = {"honeychat.exe", "mooneclipse.exe", "todohelper.exe",
+             "mapleassistant.exe", "python.exe", "pythonw.exe"}
     try:
         names.add(Path(sys.executable).name.casefold())
     except Exception:  # noqa: BLE001 - a missing sys.executable changes nothing

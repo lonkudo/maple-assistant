@@ -49,7 +49,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $stageName = "protected-stage-$Version"
 $stage = Join-Path $root (Join-Path "work" $stageName)
-$out = Join-Path $root "release\MoonEclipse-Protected"
+$out = Join-Path $root "release\HoneyChat-Protected"
 $dataRoot = Join-Path $root "work\protected-data"
 
 # Reports the third-party modules reachable from assistant.py, and which of
@@ -81,12 +81,27 @@ PIP_PREFIX = (
 )
 
 
-def local_module(name: str):
+def local_module_files(name: str):
+    """Every source file of a LOCAL module, or [] when it is not one.
+
+    Three shapes exist in this project: ``foo.py``, a package with
+    ``foo/__init__.py``, and a NAMESPACE-STYLE folder of modules with no
+    ``__init__.py`` (``target_tracker``).  All three belong to the project, so
+    none of them may be reported as a pip requirement - the old two-shape test
+    called ``target_tracker`` missing and tried to install it from PyPI, which
+    failed the whole build.
+    """
+
     file = ROOT / (name + ".py")
     if file.exists():
-        return file
-    package = ROOT / name / "__init__.py"
-    return package if package.exists() else None
+        return [file]
+    folder = ROOT / name
+    if not folder.is_dir():
+        return []
+    package = folder / "__init__.py"
+    if package.exists():
+        return [package]
+    return sorted(folder.glob("*.py"))
 
 
 def pip_name(name: str) -> str:
@@ -107,26 +122,27 @@ def closure(entry: str):
         if name in seen:
             continue
         seen.add(name)
-        path = local_module(name)
-        if path is None:
+        paths = local_module_files(name)
+        if not paths:
             continue
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
-        except SyntaxError:
-            continue
-        for node in ast.walk(tree):
-            names: list[str] = []
-            if isinstance(node, ast.Import):
-                names = [alias.name.split(".")[0] for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                names = [node.module.split(".")[0]]
-            for found in names:
-                if found in STDLIB:
-                    continue
-                if local_module(found) is not None:
-                    queue.append(found)
-                else:
-                    external[found] = pip_name(found)
+        for path in paths:
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8", errors="ignore"))
+            except (SyntaxError, OSError):
+                continue
+            for node in ast.walk(tree):
+                names: list[str] = []
+                if isinstance(node, ast.Import):
+                    names = [alias.name.split(".")[0] for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    names = [node.module.split(".")[0]]
+                for found in names:
+                    if found in STDLIB:
+                        continue
+                    if local_module_files(found):
+                        queue.append(found)
+                    else:
+                        external[found] = pip_name(found)
     return seen, external
 
 
@@ -203,7 +219,7 @@ function Install-MissingRequirement {
 
 function Test-FrozenStartup {
     param([string]$DistDir, [int]$TimeoutSeconds = 20)
-    $exe = Join-Path $DistDir "MoonEclipse.exe"
+    $exe = Join-Path $DistDir "HoneyChat.exe"
     if (-not (Test-Path $exe)) { throw "Packaged executable not found: $exe" }
 
     # Snapshot the package so the probe's own generated files can be removed
@@ -248,11 +264,11 @@ function Test-FrozenStartup {
         # output and a fast clean exit proves the bundled modules loaded.  The
         # usual reason for the early exit is that an assistant is already
         # running in this Windows session and owns the singleton mutex.
-        $others = @(Get-Process -Name "MoonEclipse" -ErrorAction SilentlyContinue)
+        $others = @(Get-Process -Name "HoneyChat" -ErrorAction SilentlyContinue)
         if ($others.Count -gt 0) {
-            Write-Host "Frozen import check passed: every bundled module imported, then the executable exited through the single-instance guard because $($others.Count) MoonEclipse process(es) are already running in this session." -ForegroundColor Green
+            Write-Host "Frozen import check passed: every bundled module imported, then the executable exited through the single-instance guard because $($others.Count) HoneyChat process(es) are already running in this session." -ForegroundColor Green
         } else {
-            Write-Warning "The packaged executable exited after ${TimeoutSeconds}s (exit code $exitCode) without an import error, and no other MoonEclipse process is running, so the cause is unknown. Captured output:`n$captured"
+            Write-Warning "The packaged executable exited after ${TimeoutSeconds}s (exit code $exitCode) without an import error, and no other HoneyChat process is running, so the cause is unknown. Captured output:`n$captured"
         }
     } else {
         Write-Host "Frozen startup check passed: the executable stayed running for ${TimeoutSeconds}s." -ForegroundColor Green
@@ -366,7 +382,7 @@ try {
     try {
         & $interpreter -m nuitka --standalone --assume-yes-for-downloads --enable-plugin=tk-inter `
             --windows-console-mode=hide `
-            "--output-dir=$out" "--output-filename=MoonEclipse.exe" `
+            "--output-dir=$out" "--output-filename=HoneyChat.exe" `
             @dataArguments @moduleArguments `
             assistant.py
         if ($LASTEXITCODE -ne 0) { throw "Nuitka compilation failed." }
@@ -379,7 +395,7 @@ try {
 }
 } else {
     $existingDist = Join-Path $out "assistant.dist"
-    if (-not (Test-Path (Join-Path $existingDist "MoonEclipse.exe"))) {
+    if (-not (Test-Path (Join-Path $existingDist "HoneyChat.exe"))) {
         throw "No completed Nuitka distribution is available to resume."
     }
     if (-not (Test-Path $dataRoot)) {
@@ -411,7 +427,7 @@ Option Explicit
 Dim shellApp, files, root, exePath, arguments, item
 Set files = CreateObject("Scripting.FileSystemObject")
 root = files.GetParentFolderName(WScript.ScriptFullName)
-exePath = root & "\MoonEclipse.exe"
+exePath = root & "\HoneyChat.exe"
 arguments = ""
 For Each item In WScript.Arguments
     arguments = arguments & " " & QuoteArgument(CStr(item))
@@ -421,8 +437,8 @@ Set shellApp = CreateObject("Shell.Application")
 On Error Resume Next
 shellApp.ShellExecute exePath, arguments, root, "runas", 0
 If Err.Number <> 0 Then
-    MsgBox "MoonEclipse could not start (administrator permission was not granted)." & vbCrLf & _
-           "Run diagnose_start.bat to see the startup error.", 16, "MoonEclipse"
+    MsgBox "HoneyChat could not start (administrator permission was not granted)." & vbCrLf & _
+           "Run diagnose_start.bat to see the startup error.", 16, "HoneyChat"
 End If
 On Error GoTo 0
 
@@ -462,12 +478,15 @@ exit /b
 $diagnoser = @"
 @echo off
 rem Diagnostic launcher: keeps this window open so a startup error is readable.
+rem HONEYCHAT_KEEP_CONSOLE stops the app from hiding this very window (every
+rem other launch hides its command window - console_hide.apply_console_policy).
+set HONEYCHAT_KEEP_CONSOLE=1
 cd /d "%~dp0"
 echo ============================================
-echo   MoonEclipse diagnostic start
+echo   HoneyChat diagnostic start
 echo ============================================
 echo.
-"%~dp0MoonEclipse.exe" %*
+"%~dp0HoneyChat.exe" %*
 echo.
 echo Exit code: %ERRORLEVEL%
 echo Send the text above to the developer if the assistant did not start.
@@ -526,20 +545,20 @@ if ($mfcCopied -notcontains "mfc140u.dll") {
 Write-Host "  pywin32 capture runtime: bundled $($mfcCopied -join ', ')" -ForegroundColor Cyan
 
 # Ship the complete standalone directory.  The executable's embedded Python
-# runtime lives beside MoonEclipse.exe, so distributing only the .exe would
+# runtime lives beside HoneyChat.exe, so distributing only the .exe would
 # be broken.  Operator-side license inventory/private material was never
 # copied into this directory by build_release.ps1.
 #
 # The package name says "release", not "EXE"; the frozen package is a release
 # in its own right.  The in-app updater only accepts archives that contain
 # assistant.py, so it ignores this one under either name.
-$zip = Join-Path $root "release\MoonEclipse-release-$Version.zip"
+$zip = Join-Path $root "release\HoneyChat-release-$Version.zip"
 Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $dist.FullName "*") -DestinationPath $zip -Force
 # Drop the previous name's archive as well, so no stale package is mistaken
 # for the current one.
 foreach ($pattern in @(
-    "MoonEclipse-release-*.zip", "MoonEclipse-EXE-*.zip",
+    "HoneyChat-release-*.zip", "HoneyChat-EXE-*.zip",
     "TodoHelper-release-*.zip", "TodoHelper-EXE-*.zip"
 )) {
     Get-ChildItem (Join-Path $root "release") -File -Filter $pattern |

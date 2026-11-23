@@ -109,7 +109,7 @@ foreach ($scriptName in @("build_release.ps1", "install.ps1")) {
 }
 $zips = @()
 # One package only: no CPU/CUDA split (the API does the work, there is no local model).
-Write-Host "building the MoonEclipse package..." -ForegroundColor Cyan
+Write-Host "building the HoneyChat package..." -ForegroundColor Cyan
 $buildScript = Join-Path $root "build_release.ps1"
 & powershell -NoProfile -ExecutionPolicy Bypass `
     -File $buildScript -Version $version -Zip 2>&1
@@ -119,7 +119,7 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 $zip = Get-Item -LiteralPath (
-    Join-Path $root "release\MoonEclipse-$version.zip"
+    Join-Path $root "release\HoneyChat-$version.zip"
 ) -ErrorAction SilentlyContinue
 if ($null -eq $zip) {
     Restore-VersionFile
@@ -137,7 +137,7 @@ $zips | ForEach-Object {
 $keep = @{}
 $zips | ForEach-Object { $keep[$_.FullName] = $true }
 Get-ChildItem (Join-Path $root "release") -File |
-    Where-Object { $_.Name -like "MoonEclipse-*.zip" -or $_.Name -like "TodoHelper-*.zip" } |
+    Where-Object { $_.Name -like "HoneyChat-*.zip" -or $_.Name -like "TodoHelper-*.zip" } |
     Where-Object { -not $keep.ContainsKey($_.FullName) } |
     ForEach-Object {
         try {

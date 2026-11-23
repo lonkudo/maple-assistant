@@ -2,7 +2,7 @@
 
 The operator pastes the custom robot's webhook into 附加功能 → 钉钉提醒.  The
 robot is configured with the **keyword** requirement, so every message starts
-with ``MoonEclipse``: DingTalk rejects a message without the keyword
+with ``HoneyChat``: DingTalk rejects a message without the keyword
 (``errcode 310000``), which is why the word is added here instead of relying on
 each caller to remember it.
 
@@ -39,7 +39,7 @@ AUDIT_LOG_NAME = "dingtalk_sent.log"
 AUDIT_MAX_BYTES = 256_000
 
 # DingTalk 自定义机器人 keyword security: every message must contain this word.
-DINGTALK_KEYWORD = "MoonEclipse"
+DINGTALK_KEYWORD = "HoneyChat"
 # A webhook answer is a few dozen bytes; the send itself must stay bounded so a
 # blocked network never pins the notifier thread.
 DINGTALK_TIMEOUT = 8.0

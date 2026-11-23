@@ -68,8 +68,9 @@ NO_WINDOW_TAKEOVER_SECONDS = 120.0
 
 # Image names this product has shipped under; used only to *find* candidates when
 # no record exists.  A candidate is never touched unless its image sits in THIS
-# installation folder.
-IMAGE_NAME_PREFIXES = ("mooneclipse", "todohelper", "mapleassistant")
+# installation folder.  "honeychat" is the current name; the older three are kept
+# so an installation that predates the rename is still recognised.
+IMAGE_NAME_PREFIXES = ("honeychat", "mooneclipse", "todohelper", "mapleassistant")
 
 # Access rights.
 _SYNCHRONIZE = 0x00100000

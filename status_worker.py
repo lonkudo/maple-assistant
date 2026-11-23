@@ -2202,6 +2202,7 @@ class StatusWorker(threading.Thread):
         charge_interrupt_callback: Any = None,
         hp_drop_callback: Any = None,
         exp_stall_callback: Any = None,
+        exp_stall_eligibility_probe: Any = None,
     ) -> None:
         super().__init__(name="status-worker", daemon=True)
         self.frame_queue = frame_queue
@@ -2237,11 +2238,17 @@ class StatusWorker(threading.Thread):
         # paths decoupled.
         self.hp_drop_callback = hp_drop_callback
         self.exp_stall_callback = exp_stall_callback
+        # 空打 is meaningful only while this character is expected to attack.
+        # MovementWorker supplies the optional stage probe below; keeping it
+        # here prevents the EXP sampler from treating a deliberate non-attack
+        # route stage as a thirty-second empty attack.
+        self.exp_stall_eligibility_probe = exp_stall_eligibility_probe
         self.exp_stall_enabled = False
         self._exp_stall_last_at = float("-inf")
         self._exp_stall_last_fingerprint: Optional[np.ndarray] = None
         self._exp_stall_unchanged = 0
         self._exp_stall_paused = False
+        self._exp_stall_suspended = False
         self._low_count = {"hp": 0, "mp": 0}
         self._last_potion = {"hp": float("-inf"), "mp": float("-inf")}
         self._potion_verification: dict[str, Optional[dict[str, float | int]]] = {
@@ -2535,6 +2542,38 @@ class StatusWorker(threading.Thread):
         self._exp_stall_last_at = float("-inf")
         self._exp_stall_last_fingerprint = None
         self._exp_stall_unchanged = 0
+        self._exp_stall_suspended = False
+        if self._exp_stall_paused and callable(self.exp_stall_callback):
+            self.exp_stall_callback(False)
+        self._exp_stall_paused = False
+
+    def set_exp_stall_eligibility_probe(self, callback: Any = None) -> None:
+        """Set the optional gate for stages where EXP is expected to change.
+
+        ``True`` means normal 空打 sampling may proceed.  ``False`` suspends
+        and clears the sampling window, then resumes from a fresh baseline once
+        the stage is over.  A broken probe fails open: diagnostics must not
+        unexpectedly pause the character because a status hook failed.
+        """
+
+        self.exp_stall_eligibility_probe = callback
+
+    def _exp_stall_sampling_allowed(self) -> bool:
+        probe = self.exp_stall_eligibility_probe
+        if not callable(probe):
+            return True
+        try:
+            return bool(probe())
+        except Exception:
+            LOG.debug("EMPTY ATTACK: stage eligibility probe failed", exc_info=True)
+            return True
+
+    def _suspend_exp_stall_sampling(self) -> None:
+        """Clear an in-progress window while the current stage may not attack."""
+
+        self._exp_stall_last_at = float("-inf")
+        self._exp_stall_last_fingerprint = None
+        self._exp_stall_unchanged = 0
         if self._exp_stall_paused and callable(self.exp_stall_callback):
             self.exp_stall_callback(False)
         self._exp_stall_paused = False
@@ -2559,6 +2598,22 @@ class StatusWorker(threading.Thread):
     def _check_exp_stall(self, image: Image.Image) -> None:
         if not self.exp_stall_enabled:
             return
+        if not self._exp_stall_sampling_allowed():
+            if not self._exp_stall_suspended:
+                self._exp_stall_suspended = True
+                self._suspend_exp_stall_sampling()
+                LOG.info(
+                    "EMPTY ATTACK: EXP sampling suspended during 定时巡逻; "
+                    "this stage may intentionally not attack"
+                )
+            return
+        if self._exp_stall_suspended:
+            self._exp_stall_suspended = False
+            self._suspend_exp_stall_sampling()
+            LOG.info(
+                "EMPTY ATTACK: 定时巡逻 ended; EXP sampling restarted "
+                "from a fresh baseline"
+            )
         now = time.monotonic()
         if now - self._exp_stall_last_at < 10.0:
             return

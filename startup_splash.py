@@ -53,7 +53,7 @@ POLL_SECONDS = 0.05
 TOP_UP_INTERVAL_SECONDS = 0.5
 MAX_SECONDS = 90.0
 
-_CLASS_NAME = "MoonEclipseStartupHint"
+_CLASS_NAME = "HoneyChatStartupHint"
 
 # ---- Win32 ---------------------------------------------------------------
 LRESULT = ctypes.c_ssize_t
@@ -334,7 +334,7 @@ def _draw() -> None:
 
     hwnd = _user32.CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-        _CLASS_NAME, "MoonEclipse", WS_POPUP,
+        _CLASS_NAME, "HoneyChat", WS_POPUP,
         MARGIN_X, MARGIN_Y, width, height,
         None, None, instance, None,
     )
