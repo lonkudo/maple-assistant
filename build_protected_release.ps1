@@ -549,9 +549,35 @@ Write-Host "  pywin32 capture runtime: bundled $($mfcCopied -join ', ')" -Foregr
 # be broken.  Operator-side license inventory/private material was never
 # copied into this directory by build_release.ps1.
 #
+# Keep the former executable name as a byte-for-byte launcher alias.  Older
+# MoonEclipse clients verify a frozen update by looking for MoonEclipse.exe,
+# while current HoneyChat clients look for HoneyChat.exe.  Both names start the
+# same standalone runtime and share every adjacent DLL/PYD, so this small
+# compatibility file lets an old installed client take the renamed protected
+# package without ever accepting a source package by mistake.  It is NOT a
+# leftover from an earlier build: it is created here, on purpose, from the
+# executable this run just compiled.
+$legacyExe = Join-Path $dist.FullName "MoonEclipse.exe"
+Copy-Item -LiteralPath (Join-Path $dist.FullName "HoneyChat.exe") -Destination $legacyExe -Force
+Write-Host "  legacy alias: MoonEclipse.exe (copy of this build's HoneyChat.exe, for pre-rename clients)" -ForegroundColor DarkGray
+
+# Never ship repository-internal or runtime-state files, even if an older staged
+# data layout still contains them: AGENTS.md is our own working rules, and
+# timer.json / lie_accounting_pending.json are state the app writes itself (the
+# startup probe can also create them).  Removing them here keeps the package
+# identical no matter which stage produced its data.
+$distOnly = @("AGENTS.md", "timer.json", "lie_accounting_pending.json")
+foreach ($name in $distOnly) {
+    $path = Join-Path $dist.FullName $name
+    if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        Write-Host "  excluded from the package: $name" -ForegroundColor DarkGray
+    }
+}
+
 # The package name says "release", not "EXE"; the frozen package is a release
-# in its own right.  The in-app updater only accepts archives that contain
-# assistant.py, so it ignores this one under either name.
+# in its own right.  The archive carries both executable names above so frozen
+# updaters from before and after the product rename recognise the same package.
 $zip = Join-Path $root "release\HoneyChat-release-$Version.zip"
 Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $dist.FullName "*") -DestinationPath $zip -Force

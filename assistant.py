@@ -3697,6 +3697,7 @@ def main() -> int:
             telegram_notifier=None,
             dingtalk_notifier=dingtalk_notifier,
             abnormal_notifier=abnormal_notifier,
+            on_reconnect_success=lambda: _message_alert("重连成功"),
             on_patrol_start=start_patrol_input,
             # 自动重连 brought the character back into the game: prepare the map session again (layer
             # detection) and resume the patrol without the operator pressing 开始巡逻.

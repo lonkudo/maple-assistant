@@ -125,6 +125,7 @@ function Find-PackageRoot([string]$stage, [string]$format) {
         Where-Object {
             if ($format -eq "frozen") {
                 (Test-Path (Join-Path $_ "HoneyChat.exe")) -or
+                (Test-Path (Join-Path $_ "MoonEclipse.exe")) -or
                 (Test-Path (Join-Path $_ "TodoHelper.exe")) -or
                 (Test-Path (Join-Path $_ "MapleAssistant.exe"))
             } else {
@@ -515,7 +516,7 @@ function Start-Assistant([string]$installRoot) {
             }
         }
     }
-    foreach ($name in @("HoneyChat.exe", "TodoHelper.exe", "MapleAssistant.exe")) {
+    foreach ($name in @("HoneyChat.exe", "MoonEclipse.exe", "TodoHelper.exe", "MapleAssistant.exe")) {
         $candidate = Join-Path $installRoot $name
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
         try {

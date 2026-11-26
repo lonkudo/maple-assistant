@@ -646,7 +646,7 @@ def _looks_like_install(folder: Path) -> bool:
         has_entry = any(
             (folder / name).is_file()
             for name in (PROTECTED_EXECUTABLE, "HoneyChat.exe", "TodoHelper.exe",
-                         "assistant.py")
+                         "MoonEclipse.exe", "assistant.py")
         )
         return has_version and has_entry
     except OSError:

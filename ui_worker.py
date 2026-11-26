@@ -185,10 +185,11 @@ class _AutoLieDetectorEvent:
 # window (including the in-window caption bar when active) is compact by
 # default while remaining user-resizable.
 # The height stays user-resizable (only the minimum is enforced).
-# 960 = the operator's chosen initial width (20 px narrower than the old 980).
+# 940 keeps both measured column tracks visible after the countdown moved to
+# its own line, without retaining the former unused right-side strip.
 # The column tracks below (460 + 393 + 36 gutter = 889) still fit, so the initial
 # geometry is what decides the opened width.
-_INITIAL_WINDOW_WIDTH = 960
+_INITIAL_WINDOW_WIDTH = 940
 _INITIAL_WINDOW_HEIGHT = 560
 # Every panel in the left stack follows this single track.  The
 # right-side controls retain their own wider track because their key bindings
@@ -1714,6 +1715,7 @@ class UiWorker(threading.Thread):
         telegram_notifier: Any = None,
         dingtalk_notifier: Any = None,
         abnormal_notifier: Any = None,
+        on_reconnect_success: Optional[Callable[[], None]] = None,
         on_patrol_start: Optional[Callable[[], None]] = None,
         on_patrol_restart: Optional[Callable[[], None]] = None,
         on_patrol_stop: Optional[Callable[[], None]] = None,
@@ -1899,6 +1901,9 @@ class UiWorker(threading.Thread):
         # Future abnormal points use this single master gate and the existing
         # 声音 / 闪烁 / 消息 output selections.
         self.abnormal_notifier = abnormal_notifier
+        # Kept as an injected callback: reconnect completion has no knowledge
+        # of which configured message channel delivers the notification.
+        self.on_reconnect_success = on_reconnect_success
         self._quick_messages: list[str] = []
         self._quick_edit_entry: Any = None
         self._quick_edit_index: Optional[int] = None
@@ -3689,7 +3694,8 @@ class UiWorker(threading.Thread):
             alarm_row.pack(
                 fill="x", pady=((8 if self._SHOW_SHUTDOWN_PANEL else 0), 0)
             )
-            ttk.Label(alarm_row, text="警报:").pack(side="left")
+            alarm_caption = ttk.Label(alarm_row, text="警报:")
+            alarm_caption.pack(side="left")
 
             self._disconnect_alert_var = tk.BooleanVar(value=False)
             ttk.Checkbutton(
@@ -3754,15 +3760,30 @@ class UiWorker(threading.Thread):
             countdown_hint.set_enabled(True)
             self._bind_key_tooltips.append(countdown_hint)
 
+            # Keep only the countdown values on their own compact line.  The
+            # spacer exactly matches 警报: plus 掉线's 4px lead-in, so 倒计时
+            # begins directly below 掉线 rather than at the panel edge.
+            countdown_row = ttk.Frame(extra_panel)
+            countdown_row.pack(fill="x")
+            countdown_indent = ttk.Frame(
+                countdown_row,
+                width=alarm_caption.winfo_reqwidth() + 4,
+                height=1,
+            )
+            countdown_indent.pack(side="left")
+            countdown_indent.pack_propagate(False)
+
             # 循环 uses the same direct numeric control as the other right
             # column values.  The interval is whole minutes: 1..300m.
-            self._countdown_interval_caption = ttk.Label(alarm_row, text="间隔")
+            self._countdown_interval_caption = ttk.Label(countdown_row, text="倒计时")
             self._countdown_interval_caption.pack(side="left", padx=(2, 0))
             self._countdown_interval_control = NumericValueRangeControl(
-                alarm_row, tk_module=tk, ttk_module=ttk,
+                countdown_row, tk_module=tk, ttk_module=ttk,
                 minimum=60, range_mode=False, value_type=int, step=1,
-                lower_bound=1, upper_bound=300, unit="m", value_width=5,
-                extra_width_px=12,
+                # 300m is the longest value.  Right-align it so the number
+                # and unit end directly beside 剩余, with no trailing reserve.
+                lower_bound=1, upper_bound=300, unit="m", value_width=4,
+                align="e",
                 before_change=lambda: self._undo_capture_callback("倒计时间隔"),
                 on_change=self._countdown_on_change,
             )
@@ -3770,7 +3791,7 @@ class UiWorker(threading.Thread):
             self._countdown_interval_label = self._countdown_interval_control.min_label
             self._countdown_interval_control.pack(side="left")
 
-            ttk.Label(alarm_row, text="剩余").pack(side="left", padx=(4, 0))
+            ttk.Label(countdown_row, text="剩余").pack(side="left")
             self._countdown_remaining_var = tk.DoubleVar(value=3600.0)
             # Remaining is deliberately three independently editable values,
             # shown as HH:mm:ss.  Changing one component moves the worker's
@@ -3781,7 +3802,7 @@ class UiWorker(threading.Thread):
             remaining_clock_width = 2
             remaining_clock_extra_width = 8
             self._countdown_remaining_hour_control = NumericValueRangeControl(
-                alarm_row, tk_module=tk, ttk_module=ttk,
+                countdown_row, tk_module=tk, ttk_module=ttk,
                 minimum=1, range_mode=False, value_type=int, step=1,
                 lower_bound=0, upper_bound=5, unit="",
                 value_width=remaining_clock_width,
@@ -3790,7 +3811,7 @@ class UiWorker(threading.Thread):
                 on_change=self._countdown_remaining_components_changed,
             )
             self._countdown_remaining_minute_control = NumericValueRangeControl(
-                alarm_row, tk_module=tk, ttk_module=ttk,
+                countdown_row, tk_module=tk, ttk_module=ttk,
                 minimum=0, range_mode=False, value_type=int, step=1,
                 lower_bound=0, upper_bound=59, unit="",
                 value_width=remaining_clock_width,
@@ -3802,7 +3823,7 @@ class UiWorker(threading.Thread):
                 on_change=self._countdown_remaining_components_changed,
             )
             self._countdown_remaining_second_control = NumericValueRangeControl(
-                alarm_row, tk_module=tk, ttk_module=ttk,
+                countdown_row, tk_module=tk, ttk_module=ttk,
                 minimum=0, range_mode=False, value_type=int, step=1,
                 lower_bound=0, upper_bound=59, unit="",
                 value_width=remaining_clock_width,
@@ -3811,9 +3832,9 @@ class UiWorker(threading.Thread):
                 on_change=self._countdown_remaining_components_changed,
             )
             self._countdown_remaining_hour_control.pack(side="left")
-            ttk.Label(alarm_row, text=":").pack(side="left")
+            ttk.Label(countdown_row, text=":").pack(side="left")
             self._countdown_remaining_minute_control.pack(side="left")
-            ttk.Label(alarm_row, text=":").pack(side="left")
+            ttk.Label(countdown_row, text=":").pack(side="left")
             self._countdown_remaining_second_control.pack(side="left")
             self._countdown_status = ttk.Label(
                 extra_panel,
@@ -10861,6 +10882,14 @@ class UiWorker(threading.Thread):
                         getattr(self, "_reconnect_message_var", None),
                         "重连消息",
                     )
+                    callback = self.on_reconnect_success
+                    if callable(callback):
+                        try:
+                            callback()
+                        except Exception:
+                            LOG.warning(
+                                "重连成功 notifier callback failed", exc_info=True,
+                            )
                 elif state == "colour":
                     # the temporary 测试重连 button's login-page colour measurement
                     self._reconnect_status.configure(text=f"登录页颜色检测: {detail}")

@@ -357,7 +357,7 @@ def verify_archive_layout(archive: Path, fmt: str) -> None:
     raise UpdateCoreError(
         f"下载的安装包与当前安装不匹配：当前需要 {expected} 的发布包，"
         f"这个包是 {offered}。请让服务器 更新链接 指向 "
-        f"{'HoneyChat-release-*.zip' if fmt == 'frozen' else 'HoneyChat-<版本>.zip'}。"
+        f"{'HoneyChat-release-*.zip（兼容 MoonEclipse-release-*.zip）' if fmt == 'frozen' else 'HoneyChat-<版本>.zip'}。"
     )
 
 

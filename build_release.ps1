@@ -64,6 +64,11 @@ $rootFiles = Get-ChildItem $root -File | Where-Object {
                    "yolo_detection_settings.json",
                    # 文档只留在仓库里：发布版不显示 README.md / ARCHITECTURE.md。
                    "README.md", "ARCHITECTURE.md",
+                   # AGENTS.md 是本仓库的内部工作规则，不是用户文档：绝不分发。
+                   "AGENTS.md",
+                   # 运行期状态文件（倒计时/测谎记账队列）由程序自己创建，
+                   # 打进包里只会把上一次运行的状态带给新用户。
+                   "timer.json", "lie_accounting_pending.json",
                    # 部署地址表只随编译产物 endpoints_protected.pyd 分发（见下），
                    # 源码版不随包发布，否则 IP/端口 会以明文出现在用户目录里。
                    "endpoints_protected.py",
