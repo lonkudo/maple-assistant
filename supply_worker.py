@@ -548,10 +548,12 @@ class SupplyWorker:
     def _human_click(self, frame: Any, box: tuple[int, int, int, int], label: str) -> None:
         from target_tracker.mouse_aim_controller import MouseAimController, claim_cursor, read_cursor, release_cursor
 
+        # LINEAR on purpose, like the automatic lie pass (the "human" profile is
+        # still available in MouseAimController, it is just not used).
         target = self._screen_point(frame, box)
         aim = MouseAimController(
             1, 1, confidence_threshold=0.0, max_speed_px_s=2400.0,
-            dead_band_px=2.0, target_stale_seconds=0.30, motion_profile="human",
+            dead_band_px=2.0, target_stale_seconds=0.30, motion_profile="linear",
         )
         suspended = claim_cursor(aim)
         try:
@@ -724,7 +726,7 @@ class SupplyWorker:
         target = self._list_point(frame)
         aim = MouseAimController(
             1, 1, confidence_threshold=0.0, max_speed_px_s=3200.0, dead_band_px=2.0,
-            target_stale_seconds=0.30, motion_profile="human",
+            target_stale_seconds=0.30, motion_profile="linear",
         )
         suspended = claim_cursor(aim)
         try:

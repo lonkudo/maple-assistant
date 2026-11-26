@@ -368,7 +368,12 @@ class ApiLieTestWorker(threading.Thread):
                 dead_band_px=2.0,
                 confidence_threshold=0.0,
                 target_stale_seconds=1.0,
-                motion_profile="human",
+                # MOTION IS LINEAR (operator 2026-11-23: "motion back to original
+                # version, motion use linear").  The "human" profile and all of
+                # its jitter/pause logic stay in MouseAimController - it is simply
+                # not requested any more, so the cursor follows the original
+                # bounded accelerate/brake path again.
+                motion_profile="linear",
                 acceleration_px_s2=9000.0,
                 deceleration_px_s2=10000.0,
             )
