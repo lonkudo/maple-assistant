@@ -11,6 +11,7 @@ the multi-key portion indivisible.
 from __future__ import annotations
 
 import logging
+import random
 import threading
 import time
 from typing import Any, Callable
@@ -164,6 +165,7 @@ class AtomicMotionRunner:
         *,
         jump_attack_enabled: bool,
         jump_counterattack_enabled: bool = False,
+        jump_counterattack_chance_percent: float = 100.0,
         charge_attack_enabled: bool = False,
         charge_hold_seconds: float = 0.5,
         allowed: Callable[[], bool] | None = None,
@@ -215,7 +217,22 @@ class AtomicMotionRunner:
                         "跳反打: not in 巡逻模式 with 跳打 selected; the beat stays a "
                         "plain jump attack",
                     )
-            if jump_counterattack_enabled and gate_ok and callable(recoil_executor):
+            try:
+                counterattack_chance = max(
+                    0.0, min(100.0, float(jump_counterattack_chance_percent)),
+                )
+            except (TypeError, ValueError):
+                counterattack_chance = 100.0
+            # Choose once for this beat.  A 0% setting deliberately falls
+            # through to the ordinary jump attack; 100% preserves the former
+            # always-reverse behaviour.
+            use_counterattack = (
+                jump_counterattack_enabled
+                and gate_ok
+                and callable(recoil_executor)
+                and random.uniform(0.0, 100.0) < counterattack_chance
+            )
+            if use_counterattack:
                 # The movement callback must claim its direction lock BEFORE
                 # Alt is sent.  Emitting Alt here first let a route update
                 # retain that lock through its handoff, after which the

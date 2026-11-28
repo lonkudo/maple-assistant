@@ -3119,7 +3119,7 @@ class UiWorker(threading.Thread):
             # scale the 范围桩 rule is written in; the stored value stays the
             # normalised float so movement_worker needs no conversion.
             self._blur_zone_label = ttk.Label(blur_row, text="范围")
-            self._blur_zone_label.pack(side="left", padx=(8, 1))
+            self._blur_zone_label.pack(side="left", padx=(2, 0))
             self._blur_zone_control = NumericValueRangeControl(
                 blur_row,
                 tk_module=tk, ttk_module=ttk,
@@ -3127,11 +3127,11 @@ class UiWorker(threading.Thread):
                 # The cell must show "200" in full, including the larger hover
                 # font the numeric style switches to (operator 2026-11-23).
                 lower_bound=15, upper_bound=200, value_width=4,
-                extra_width_px=6,
+                extra_width_px=2,
                 before_change=lambda: self._undo_capture_callback("范围桩范围"),
                 on_change=self._fixed_on_change,
             )
-            self._blur_zone_control.pack(side="left", padx=(0, 8))
+            self._blur_zone_control.pack(side="left", padx=(0, 2))
             blur_zone_hint = HoverTooltip(
                 self._blur_zone_control.min_label,
                 "范围桩的半窗口宽度：15 = ±0.015，200 = ±0.200（每格 0.005）。",
@@ -3167,7 +3167,6 @@ class UiWorker(threading.Thread):
             jump_counterattack_button = ttk.Checkbutton(
                 delayed_return_row,
                 text="跳反打",
-                width=6,
                 variable=self._jump_counterattack_enabled_var,
                 command=self._fixed_on_change,
             )
@@ -3181,6 +3180,32 @@ class UiWorker(threading.Thread):
             )
             jump_counterattack_hint.set_enabled(True)
             self._bind_key_tooltips.append(jump_counterattack_hint)
+
+            self._jump_counterattack_chance_control = NumericValueRangeControl(
+                delayed_return_row, tk_module=tk, ttk_module=ttk,
+                minimum=100, range_mode=False, value_type=int, step=1,
+                lower_bound=0, upper_bound=100, unit="%", value_width=4,
+                extra_width_px=8,
+                align="w",
+                before_change=lambda: self._undo_capture_callback("跳反打概率"),
+                on_change=self._fixed_on_change,
+            )
+            self._random_turn_enabled_var = tk.BooleanVar(value=False)
+            random_turn_button = ttk.Checkbutton(
+                delayed_return_row, text="随机折返",
+                variable=self._random_turn_enabled_var,
+                command=self._fixed_on_change,
+            )
+            self._random_turn_button = random_turn_button
+            self._random_turn_chance_control = NumericValueRangeControl(
+                delayed_return_row, tk_module=tk, ttk_module=ttk,
+                minimum=0, range_mode=False, value_type=int, step=1,
+                lower_bound=0, upper_bound=100, unit="%", value_width=4,
+                extra_width_px=8,
+                align="w",
+                before_change=lambda: self._undo_capture_callback("随机折返范围"),
+                on_change=self._fixed_on_change,
+            )
 
 
             # 定时休息 replaces the retired 随机休息 in this stable modifier row.
@@ -3227,6 +3252,9 @@ class UiWorker(threading.Thread):
             # FIRST control: no left indent (the 8 px was the gap that used to
             # separate it from 延时回桩).  定时休息 follows with its own gap.
             jump_counterattack_button.pack(side="left")
+            self._jump_counterattack_chance_control.pack(side="left", padx=(0, 1))
+            random_turn_button.pack(side="left")
+            self._random_turn_chance_control.pack(side="left")
             timed_rest_enabled.pack(side="left", padx=(8, 0))
             timed_rest_every_label.pack(side="left")
             self._timed_rest_interval_control.pack(side="left", padx=(1, 3))
@@ -12878,6 +12906,16 @@ class UiWorker(threading.Thread):
                 getattr(self, "_jump_counterattack_enabled_var", None).get()
                 if hasattr(self, "_jump_counterattack_enabled_var") else False
             ),
+            "jump_counterattack_chance_percent": self._percentage_control_value(
+                "_jump_counterattack_chance_control", 100,
+            ),
+            "random_turn_enabled": bool(
+                getattr(self, "_random_turn_enabled_var", None).get()
+                if hasattr(self, "_random_turn_enabled_var") else False
+            ),
+            "random_turn_max_percent": self._percentage_control_value(
+                "_random_turn_chance_control", 0,
+            ),
             "charge_min_seconds": self._charge_hold_range_seconds()[0],
             "charge_max_seconds": self._charge_hold_range_seconds()[1],
             "jump_attack_enabled": bool(
@@ -12934,6 +12972,27 @@ class UiWorker(threading.Thread):
         minimum = max(0.1, min(5.0, round(minimum, 1)))
         maximum = max(minimum, min(5.0, round(maximum, 1)))
         return minimum, maximum
+
+    def _percentage_control_value(self, attribute: str, default: int) -> int:
+        """Read a one-value percentage control safely and clamp it to 0..100."""
+
+        control = getattr(self, attribute, None)
+        if control is None:
+            return default
+        try:
+            value = float(control.get_bounds()[0])
+        except (TypeError, ValueError, tk.TclError):
+            return default
+        return max(0, min(100, int(round(value))))
+
+    @staticmethod
+    def _percentage_control_value_from_data(value: object, default: int) -> int:
+        """Normalise a persisted percentage before showing it in the UI."""
+
+        try:
+            return max(0, min(100, int(round(float(value)))))
+        except (TypeError, ValueError):
+            return default
 
     def _dual_stationary_switch_minutes(self) -> float:
         control = getattr(self, "_dual_stationary_switch_control", None)
@@ -13542,6 +13601,33 @@ class UiWorker(threading.Thread):
                 jump_counterattack_button.configure(
                     state="normal" if jump_counterattack_enabled else "disabled"
                 )
+        jump_counterattack_chance = getattr(
+            self, "_jump_counterattack_chance_control", None,
+        )
+        if jump_counterattack_chance is not None:
+            selected = bool(getattr(
+                self, "_jump_counterattack_enabled_var", None,
+            ).get()) if hasattr(self, "_jump_counterattack_enabled_var") else False
+            jump_counterattack_chance.set_enabled(
+                jump_counterattack_enabled and selected,
+            )
+        random_turn_button = getattr(self, "_random_turn_button", None)
+        random_turn_enabled = bool(fixed_attack_enabled and mode == "fixed")
+        if random_turn_button is not None:
+            try:
+                random_turn_button.state([
+                    "!disabled" if random_turn_enabled else "disabled",
+                ])
+            except Exception:
+                random_turn_button.configure(
+                    state="normal" if random_turn_enabled else "disabled",
+                )
+        random_turn_chance = getattr(self, "_random_turn_chance_control", None)
+        if random_turn_chance is not None:
+            selected = bool(getattr(
+                self, "_random_turn_enabled_var", None,
+            ).get()) if hasattr(self, "_random_turn_enabled_var") else False
+            random_turn_chance.set_enabled(random_turn_enabled and selected)
         charge_label = getattr(self, "_charge_hold_label", None)
         if charge_label is not None:
             try:
@@ -13789,6 +13875,11 @@ class UiWorker(threading.Thread):
             data.get("jump_counterattack_enabled", False)
             and jump_attack_enabled
         )
+        worker.jump_counterattack_chance_percent = float(
+            self._percentage_control_value_from_data(
+                data.get("jump_counterattack_chance_percent", 100), 100,
+            ),
+        )
         worker.attack_delivery = delivery
         worker.charge_min_seconds = charge_min_seconds
         worker.charge_max_seconds = charge_max_seconds
@@ -13852,6 +13943,19 @@ class UiWorker(threading.Thread):
                     data.get("jump_counterattack_enabled", False)
                     and jump_attack_enabled
                 ))
+            jump_counterattack_chance_setter = getattr(
+                mover, "set_jump_counterattack_chance_percent", None,
+            )
+            if callable(jump_counterattack_chance_setter):
+                jump_counterattack_chance_setter(
+                    data.get("jump_counterattack_chance_percent", 100),
+                )
+            random_turn_setter = getattr(mover, "set_random_turn", None)
+            if callable(random_turn_setter):
+                random_turn_setter(
+                    bool(data.get("random_turn_enabled", False) and mode == "fixed"),
+                    data.get("random_turn_max_percent", 0),
+                )
             counterattack_setter = getattr(mover, "set_counterattack", None)
             if callable(counterattack_setter):
                 counterattack_setter(
@@ -14191,6 +14295,23 @@ class UiWorker(threading.Thread):
                 self._jump_counterattack_enabled_var.set(bool(
                     data["jump_counterattack_enabled"]
                 ))
+            jump_counterattack_chance = getattr(
+                self, "_jump_counterattack_chance_control", None,
+            )
+            if jump_counterattack_chance is not None:
+                value = self._percentage_control_value_from_data(
+                    data.get("jump_counterattack_chance_percent", 100), 100,
+                )
+                jump_counterattack_chance.set_bounds(value, value)
+            if ("random_turn_enabled" in data
+                    and hasattr(self, "_random_turn_enabled_var")):
+                self._random_turn_enabled_var.set(bool(data["random_turn_enabled"]))
+            random_turn_chance = getattr(self, "_random_turn_chance_control", None)
+            if random_turn_chance is not None:
+                value = self._percentage_control_value_from_data(
+                    data.get("random_turn_max_percent", 0), 0,
+                )
+                random_turn_chance.set_bounds(value, value)
             charge_control = getattr(self, "_charge_hold_control", None)
             if charge_control is not None:
                 try:

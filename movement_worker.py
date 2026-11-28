@@ -5627,6 +5627,13 @@ class MovementWorker(threading.Thread):
         self.atomic_motion_runner = atomic_motion_runner
         self.jump_attack_enabled = False
         self.jump_counterattack_enabled = False
+        self.jump_counterattack_chance_percent = 100.0
+        # Random turns use one sampled interior target per left/right leg.
+        # The cache prevents a new roll on every minimap frame.
+        self.random_turn_enabled = False
+        self.random_turn_max_percent = 0.0
+        self._random_turn_target_context: Optional[tuple[str, str]] = None
+        self._random_turn_target_x: Optional[float] = None
         self.attack_delivery = "stand"
         self.charge_min_seconds = 0.5
         self.charge_max_seconds = 0.5
@@ -17443,14 +17450,12 @@ class MovementWorker(threading.Thread):
         self._trigger_skill_points(observation, name, layer)
         if self._route_phase == "left":
             left_x = self._layer_walk_edge_x(name, "left")
-            return (
-                left_x if left_x is not None else float(layer["left_most_pos"]["x"])
-            ), False, f"{name}.left-most"
+            target = left_x if left_x is not None else float(layer["left_most_pos"]["x"])
+            return self._random_turn_target(name, "left", layer, target), False, f"{name}.left-most"
         if self._route_phase == "right":
             right_x = self._layer_walk_edge_x(name, "right")
-            return (
-                right_x if right_x is not None else float(layer["right_most_pos"]["x"])
-            ), False, f"{name}.right-most"
+            target = right_x if right_x is not None else float(layer["right_most_pos"]["x"])
+            return self._random_turn_target(name, "right", layer, target), False, f"{name}.right-most"
         if self._route_phase == "drop":
             return None, False, f"{name}.drop-to-first"
         if self._route_phase == "up":
@@ -17505,6 +17510,42 @@ class MovementWorker(threading.Thread):
         if not isinstance(approach, dict) or "x" not in approach:
             return None, False, f"{name}.no-rope"
         return float(approach["x"]), True, f"{name}.rope"
+
+    def _random_turn_target(
+        self,
+        layer_name: str,
+        direction: str,
+        layer: dict[str, Any],
+        edge_x: float,
+    ) -> float:
+        """Return one stable random interior target for the active patrol leg."""
+
+        if not self.random_turn_enabled or self.random_turn_max_percent <= 0.0:
+            return edge_x
+        try:
+            left_x = float(layer["left_most_pos"]["x"])
+            right_x = float(layer["right_most_pos"]["x"])
+        except (KeyError, TypeError, ValueError):
+            return edge_x
+        width = right_x - left_x
+        if width <= 0.0:
+            return edge_x
+        context = (layer_name, direction)
+        if (self._random_turn_target_context == context
+                and self._random_turn_target_x is not None):
+            return self._random_turn_target_x
+        fraction = random.uniform(0.0, self.random_turn_max_percent) / 100.0
+        target = (
+            left_x + width * fraction
+            if direction == "left" else right_x - width * fraction
+        )
+        self._random_turn_target_context = context
+        self._random_turn_target_x = target
+        LOG.info(
+            "RANDOM TURN: %s %s at %.1f%% -> x=%.6f (span %.6f..%.6f)",
+            layer_name, direction, fraction * 100.0, target, left_x, right_x,
+        )
+        return target
 
     def _trigger_skill_points(
         self, observation: MinimapObservation, layer_name: str, layer: Any,
@@ -19366,6 +19407,27 @@ class MovementWorker(threading.Thread):
 
         self.jump_counterattack_enabled = bool(enabled)
 
+    def set_jump_counterattack_chance_percent(self, value: object) -> None:
+        """Set the per-jump probability that 跳打 becomes 跳反打."""
+
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            value = 100.0
+        self.jump_counterattack_chance_percent = max(0.0, min(100.0, value))
+
+    def set_random_turn(self, enabled: bool, max_percent: object = 0.0) -> None:
+        """Turn patrol legs inside their recorded span by up to ``max_percent``."""
+
+        try:
+            maximum = float(max_percent)
+        except (TypeError, ValueError):
+            maximum = 0.0
+        self.random_turn_enabled = bool(enabled) and maximum > 0.0
+        self.random_turn_max_percent = max(0.0, min(100.0, maximum))
+        self._random_turn_target_context = None
+        self._random_turn_target_x = None
+
     def set_attack_delivery(
         self, delivery: str, charge_min_seconds: float = 0.5,
         charge_max_seconds: float = 0.5,
@@ -19534,6 +19596,7 @@ class MovementWorker(threading.Thread):
                 # route/correction beat an ordinary jump attack - the operator's
                 # "the character just jumps and attacks, it does not move".
                 jump_counterattack_enabled=self.jump_counterattack_enabled,
+                jump_counterattack_chance_percent=self.jump_counterattack_chance_percent,
                 charge_attack_enabled=delivery == "charge",
                 charge_hold_seconds=random.uniform(
                     self.charge_min_seconds, self.charge_max_seconds,

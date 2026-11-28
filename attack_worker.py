@@ -104,6 +104,7 @@ class AttackWorker(threading.Thread):
         self.jump_attack = bool(jump_attack)
         self.jump_attack_delay = max(0.0, float(jump_attack_delay))
         self.jump_counterattack_enabled = False
+        self.jump_counterattack_chance_percent = 100.0
         # Delivery is selected by the shared UI group: stand, jump, charge,
         # or none.  A charge owns only its combat key; patrol Left/Right stays
         # outside this lane.
@@ -286,6 +287,7 @@ class AttackWorker(threading.Thread):
                 key,
                 jump_attack_enabled=self.jump_attack,
                 jump_counterattack_enabled=self.jump_counterattack_enabled,
+                jump_counterattack_chance_percent=self.jump_counterattack_chance_percent,
                 charge_attack_enabled=delivery == "charge",
                 charge_hold_seconds=random.uniform(
                     self.charge_min_seconds, self.charge_max_seconds,
