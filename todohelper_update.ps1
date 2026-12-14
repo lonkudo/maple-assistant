@@ -35,7 +35,7 @@ function Get-RunningAssistantIds([string]$installRoot) {
     # Local\TodoHelper.Singleton.v1, so the freshly started instance hit the
     # singleton guard and exited silently ("restart failed", 1.3.33/1.3.34).
     $ids = @()
-    foreach ($name in @("HoneyChat", "TodoHelper", "MapleAssistant")) {
+    foreach ($name in @("HoneyChat", "MoonEclipse", "TodoHelper", "MapleAssistant")) {
         $ids += @(Get-Process -Name $name -ErrorAction SilentlyContinue |
             ForEach-Object { [int]$_.Id })
     }
@@ -57,6 +57,22 @@ function Get-RunningAssistantIds([string]$installRoot) {
     }
     return @($ids | Where-Object { $_ -and $_ -ne $PID -and $_ -ne $TargetPid } |
         Sort-Object -Unique)
+}
+
+function Describe-RunningAssistants([string]$installRoot) {
+    # Keep the failure report actionable: an update that cannot replace a
+    # mapped .pyd must name the remaining process, rather than making the
+    # operator infer it from Windows' generic "file in use" message.
+    $items = @()
+    foreach ($id in @(Get-RunningAssistantIds $installRoot)) {
+        try {
+            $process = Get-Process -Id $id -ErrorAction Stop
+            $items += ("pid=" + $id + " image=" + $process.ProcessName + ".exe")
+        } catch {
+            $items += ("pid=" + $id + " image=(unavailable)")
+        }
+    }
+    return @($items)
 }
 
 function Stop-RunningAssistants([string]$installRoot) {
@@ -343,7 +359,11 @@ try {
     # instance exited silently on the mutex.  Clear the field before installing.
     [void](Stop-RunningAssistants $root)
     if (-not (Wait-ForNoAssistants $root 10)) {
-        Write-UpdateLog "WARNING: an assistant instance is still alive; the copy may fail with a locked file"
+        $remaining = @(Describe-RunningAssistants $root)
+        $detail = if ($remaining.Count -gt 0) { $remaining -join "; " } else { "process details unavailable" }
+        Write-UpdateLog ("FAILED: assistant instance still holds the install folder: " + $detail)
+        throw ("助手仍在运行，无法替换程序文件（" + $detail + "）。" +
+            "请先关闭该助手；若它以管理员身份运行，请以管理员身份启动 HoneyChat 后再更新。")
     }
 } catch {
     Write-UpdateLog "FAILED: $($_.Exception.Message)"
@@ -582,7 +602,7 @@ function Test-AssistantAlive([string]$installRoot, [int]$startedPid, [int]$secon
             }
         }
         if ($tracked -eq 0) {
-            foreach ($name in @("HoneyChat", "TodoHelper", "MapleAssistant")) {
+            foreach ($name in @("HoneyChat", "MoonEclipse", "TodoHelper", "MapleAssistant")) {
                 $candidate = $null
                 try {
                     $candidate = Get-Process -Name $name -ErrorAction SilentlyContinue |

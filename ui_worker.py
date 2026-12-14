@@ -268,6 +268,13 @@ LICENSE_PENDING_WATCHDOG_SECONDS = 30.0
 # to answer; otherwise the panel starts on the online validation and the
 # heartbeat resolves it, exactly like a machine whose document is still pending.
 LICENSE_LOCAL_VERIFY_TIMEOUT_SECONDS = 8.0
+# Activation runs two pinned-TLS round trips (preview, then confirm), each with a
+# 10 s request timeout.  They are worker work - never Tk's - but the panel still
+# has to come back if a worker never reports (a wedged socket, a dead thread):
+# after this long the pending state resolves as a failure and the operator can
+# press 激活授权 again.  The same value is the single-instance lease that tells a
+# second launch this copy is deliberately busy (``instance_state.declare_busy``).
+LICENSE_ACTIVATION_TIMEOUT_SECONDS = 45.0
 _GMT8 = timezone(timedelta(hours=8))
 
 # --- 更新图标 -----------------------------------------------------------------
@@ -1976,10 +1983,27 @@ class UiWorker(threading.Thread):
         # request; Tk only owns the resulting prompt and immediate local lock.
         self._device_unbind_results: "queue.Queue[LicenseStatus]" = queue.Queue(maxsize=1)
         self._device_unbind_in_flight = False
+        # Activation: the same rule as every other licence round trip.  The two
+        # pinned requests (preview + confirm) are worker work; Tk only asks the
+        # questions and applies the verdict.  Before this, both requests ran
+        # inline on Tk's thread, so the window stopped answering while the
+        # server was slow - and a copy that stops answering is exactly what the
+        # single-instance takeover terminates, which made the app vanish in the
+        # middle of 确认授权.
+        self._activation_results: "queue.Queue[tuple[str, Any]]" = queue.Queue(maxsize=1)
+        self._activation_in_flight = False
+        self._activation_watchdog_job: Any = None
+        self._activation_confirm_window: Any = None
         self._self_unbound_this_session = False
         self._license_heartbeat_started = False
         self._license_heartbeat_generation = 0
         self._license_heartbeat_consecutive_failures = 0
+        # A server that explicitly rejects the saved entitlement has already
+        # received a complete, authenticated answer.  It is not a CIM or
+        # transport problem, so endlessly sending the same old credential is
+        # both useless and can consume a server-side failure allowance.
+        self._license_server_rejection_failures = 0
+        self._license_server_rejection_stopped = False
         # Manual refresh (the caption ↻ button).  The heartbeat thread sleeps on
         # this event between its three-hour rounds, so setting it validates
         # immediately instead of waiting for the timer; the flag asks that
@@ -6432,6 +6456,9 @@ class UiWorker(threading.Thread):
             self._drain_release_states,
             self._drain_device_memo_results,
             self._drain_device_unbind_results,
+            # 激活授权: the two pinned-TLS steps run on workers, so their
+            # outcomes (and only they) touch the licence widgets here.
+            self._drain_activation_results,
             self._drain_lie_accounting_results,
             self._drain_local_lie_usage_results,
             self._drain_channel_update_events,
@@ -6577,6 +6604,13 @@ class UiWorker(threading.Thread):
 
         def heartbeat_loop() -> None:
             while not self.stop_event.is_set():
+                if self._license_server_rejection_stopped:
+                    LOG.warning(
+                        "license heartbeat stopped after %d consecutive server rejections",
+                        self._license_server_rejection_failures,
+                    )
+                    self._license_heartbeat_started = False
+                    return
                 generation = self._license_heartbeat_generation
                 # A manual refresh (the caption ↻) consumes its flag here: the
                 # same round is then allowed the short retry burst.
@@ -6709,6 +6743,11 @@ class UiWorker(threading.Thread):
         """
 
         button = getattr(self, "_update_button", None)
+        if getattr(self, "_license_server_rejection_stopped", False):
+            LOG.info("手动刷新：授权已失效，后台重试已停止；请重新激活授权。")
+            if hasattr(self, "_control_status"):
+                self._control_status.configure(text="验证已失效，已停止重试")
+            return
         if button is not None:
             try:
                 if str(button.cget("state")) == "disabled":
@@ -6724,6 +6763,23 @@ class UiWorker(threading.Thread):
         LOG.info("手动刷新：已请求立即向授权服务器发送心跳。")
         self._refresh_license_ui()
         self._begin_license_refresh_cooldown(button)
+
+    def _resume_license_heartbeat_after_activation(self) -> None:
+        """Permit normal heartbeat scheduling after an explicit new activation."""
+
+        was_stopped = bool(getattr(self, "_license_server_rejection_stopped", False))
+        self._license_server_rejection_failures = 0
+        self._license_server_rejection_stopped = False
+        if not was_stopped:
+            return
+        # If the old heartbeat has already exited, start a fresh normal cycle.
+        # If it is still waking from the stop signal, this wakes that same
+        # worker; it will observe the cleared flag and validate the newly saved
+        # entitlement rather than retrying the old one.
+        if not getattr(self, "_license_heartbeat_started", False):
+            self._start_license_heartbeat()
+        else:
+            self._license_heartbeat_request.set()
 
     def _bounded_local_license_verify(self) -> LicenseStatus:
         """``verify_license()`` with a deadline, so a slow CIM cannot stall boot.
@@ -6887,6 +6943,8 @@ class UiWorker(threading.Thread):
         if status.valid:
             try:
                 self._license_heartbeat_consecutive_failures = 0
+                self._license_server_rejection_failures = 0
+                self._license_server_rejection_stopped = False
                 self._remember_equipment_id(status.equipment_id)
                 was_locked = self._license_session_locked
                 self._license_session_locked = False
@@ -6917,9 +6975,19 @@ class UiWorker(threading.Thread):
                 LOG.exception("在线授权成功但面板解锁失败")
             return
         self._license_heartbeat_consecutive_failures += 1
+        server_rejected = str(status.code or "").startswith("server:")
+        if server_rejected:
+            self._license_server_rejection_failures += 1
+        else:
+            # A timeout, a CIM readiness failure, or another local/transient
+            # condition is not a server verdict.  It must not help build the
+            # three-rejection ceiling.
+            self._license_server_rejection_failures = 0
         LOG.warning(
-            "license heartbeat failed: %s (consecutive=%d)", status.code,
+            "license heartbeat failed: %s (consecutive=%d server_rejections=%d)",
+            status.code,
             self._license_heartbeat_consecutive_failures,
+            self._license_server_rejection_failures,
         )
         # A CIM result reaches this point only after the complete 3s/30s/1m/
         # 5m retry schedule above.  It is therefore a real terminal hardware
@@ -6930,8 +6998,16 @@ class UiWorker(threading.Thread):
         else:
             self._lock_license_ui_only()
         if hasattr(self, "_control_status"):
-            hint = (status.message if status.code in {"server", "device_not_ready"}
-                    else f"在线授权验证失败：{status.message}")
+            if server_rejected and self._license_server_rejection_failures >= 3:
+                self._license_server_rejection_stopped = True
+                # Wake the heartbeat thread out of its normal ten-minute
+                # failed-check wait.  Its loop sees the stop flag and exits
+                # before it can issue another server request.
+                self._license_heartbeat_request.set()
+                hint = "验证已失效，已停止重试"
+            else:
+                hint = (status.message if status.code in {"server", "device_not_ready"}
+                        else f"在线授权验证失败：{status.message}")
             self._control_status.configure(
                 text=hint
             )
@@ -7979,8 +8055,20 @@ class UiWorker(threading.Thread):
         return status.code == "activation" or status.code.startswith("server:")
 
     def _activate_license(self) -> None:
-        """Accept a customer activation code for the built-in licensing service."""
+        """Ask for a customer activation code, then start the worker round trip.
 
+        Only the question is Tk work.  The two pinned-TLS requests used to run
+        inline here, which froze the window for up to 10 s per request: the UI
+        poll stopped, the beat went stale, and a second launch treated this copy
+        as wedged and terminated it (the operator's "the application crashed at
+        the 确认授权 window").  The requests now follow the same pattern as the
+        heartbeat, the self-unbind and the device memo: a worker owns the wire,
+        Tk only asks the questions and applies the verdict.
+        """
+
+        if getattr(self, "_activation_in_flight", False):
+            LOG.info("license activation ignored: a round trip is already running")
+            return
         try:
             from tkinter import simpledialog
             code = simpledialog.askstring(
@@ -7989,50 +8077,335 @@ class UiWorker(threading.Thread):
         except Exception:
             LOG.exception("license activation dialog could not open")
             return
+        code = str(code or "").strip()
         if not code:
             return
-        code = str(code).strip()
-        prior_status = self._license_status
-        # Every code uses the same two-step transfer protocol.  Previewing is
-        # read-only; only the customer-confirmed request can change bindings.
-        preview = preview_activation_transfer_via_server(code)
-        if not preview.ok or not preview.transfer_token:
+        self._activation_code = code
+        self._activation_prior_status = self._license_status
+        self._activation_in_flight = True
+        self._arm_activation_watchdog()
+        self._announce_activation_busy()
+        try:
+            self._control_status.configure(text="正在验证授权码…")
+        except Exception:
+            LOG.debug("activation status line could not be updated", exc_info=True)
+        self._start_activation_preview(code)
+
+    def _announce_activation_busy(self) -> None:
+        """Publish the single-instance lease for the whole activation."""
+
+        try:
+            instance_state.declare_busy(
+                LICENSE_ACTIVATION_TIMEOUT_SECONDS, "activation",
+            )
+        except Exception:  # noqa: BLE001 - the lease is a safety net only
+            LOG.debug("activation busy lease could not be published", exc_info=True)
+
+    def _start_activation_preview(self, code: str) -> None:
+        """Step one (read-only) on a worker: would this code move a binding?"""
+
+        def job() -> None:
+            try:
+                preview = preview_activation_transfer_via_server(code)
+            except Exception as exc:  # noqa: BLE001 - reported in the window
+                LOG.warning("activation preview failed", exc_info=True)
+                self._queue_activation_result(
+                    ("preview-error", str(exc) or "激活验证失败")
+                )
+                return
+            self._queue_activation_result(("preview", preview))
+
+        threading.Thread(
+            target=job, name="license-activation-preview", daemon=True,
+        ).start()
+
+    def _start_activation_confirm(self, token: str) -> None:
+        """Step two (mutating) on a worker; only the confirmed token is sent."""
+
+        def job() -> None:
+            try:
+                status = confirm_activation_transfer_via_server(token)
+            except Exception as exc:  # noqa: BLE001 - reported in the window
+                LOG.warning("activation confirmation failed", exc_info=True)
+                self._queue_activation_result(
+                    ("confirm-error", str(exc) or "激活验证失败")
+                )
+                return
+            self._queue_activation_result(("confirm", status))
+
+        threading.Thread(
+            target=job, name="license-activation-confirm", daemon=True,
+        ).start()
+
+    def _queue_activation_result(self, item: "tuple[str, Any]") -> None:
+        """Hand one worker outcome to Tk; the newest result always wins."""
+
+        results = self._activation_results
+        for attempt in (0, 1):
+            try:
+                results.put_nowait(item)
+                return
+            except queue.Full:
+                if attempt:
+                    LOG.warning("activation result could not be queued")
+                    return
+                try:
+                    results.get_nowait()
+                except queue.Empty:
+                    pass
+
+    def _arm_activation_watchdog(self) -> None:
+        """Resolve a round trip that never reports back."""
+
+        root = getattr(self, "_root", None)
+        if root is None:
+            return
+        previous = getattr(self, "_activation_watchdog_job", None)
+        if previous is not None:
+            try:
+                root.after_cancel(previous)
+            except Exception:
+                LOG.debug("stale activation watchdog could not be cancelled", exc_info=True)
+        try:
+            self._activation_watchdog_job = root.after(
+                int(LICENSE_ACTIVATION_TIMEOUT_SECONDS * 1000),
+                self._resolve_stale_activation,
+            )
+        except Exception:  # noqa: BLE001 - the timeout remains a UI symptom only
+            LOG.debug("activation watchdog could not be armed", exc_info=True)
+
+    def _end_activation(self, message: str = "") -> None:
+        """Clear the in-flight state, its watchdog and the busy lease."""
+
+        self._activation_in_flight = False
+        self._close_activation_confirm_window()
+        root = getattr(self, "_root", None)
+        job = getattr(self, "_activation_watchdog_job", None)
+        self._activation_watchdog_job = None
+        if job is not None and root is not None:
+            try:
+                root.after_cancel(job)
+            except Exception:
+                LOG.debug("activation watchdog was already gone", exc_info=True)
+        try:
+            instance_state.clear_busy(reason="activation")
+        except Exception:  # noqa: BLE001 - the lease expires by itself
+            LOG.debug("activation busy lease could not be cleared", exc_info=True)
+        if message:
+            try:
+                self._control_status.configure(text=message)
+            except Exception:
+                LOG.debug("activation status line could not be updated", exc_info=True)
+
+    def _close_activation_confirm_window(self) -> None:
+        """Release and destroy the non-blocking activation confirmation window."""
+
+        window = getattr(self, "_activation_confirm_window", None)
+        self._activation_confirm_window = None
+        if window is None:
+            return
+        try:
+            window.grab_release()
+        except Exception:
+            pass
+        try:
+            if window.winfo_exists():
+                window.destroy()
+        except Exception:
+            LOG.debug("activation confirmation window could not be closed", exc_info=True)
+
+    def _pause_activation_watchdog_for_confirmation(self) -> None:
+        """The user decision is not a network request and must not time out."""
+
+        root = getattr(self, "_root", None)
+        job = getattr(self, "_activation_watchdog_job", None)
+        self._activation_watchdog_job = None
+        if job is not None and root is not None:
+            try:
+                root.after_cancel(job)
+            except Exception:
+                LOG.debug("activation preview watchdog was already gone", exc_info=True)
+        try:
+            # The confirmation window is non-blocking, so the normal UI beat
+            # remains live and the single-instance guard can see a healthy
+            # owner.  Do not leave a stale 45-second busy lease behind while
+            # the user reads the question.
+            instance_state.clear_busy(reason="activation")
+        except Exception:
+            LOG.debug("activation busy lease could not be paused", exc_info=True)
+
+    def _resolve_stale_activation(self) -> None:
+        """A round trip that outlived its allowance: give the panel back."""
+
+        self._activation_watchdog_job = None
+        if not getattr(self, "_activation_in_flight", False):
+            return
+        LOG.warning(
+            "license activation did not answer within %.0fs; the panel returns",
+            LICENSE_ACTIVATION_TIMEOUT_SECONDS,
+        )
+        self._end_activation("授权验证超时，请重新点击「激活授权」。")
+        try:
+            from tkinter import messagebox
+            messagebox.showinfo(
+                "激活超时",
+                "授权验证没有在规定时间内返回结果。\n\n"
+                "请检查网络后重新点击「激活授权」。",
+                parent=self._root,
+            )
+        except Exception:
+            LOG.debug("activation timeout alert could not open", exc_info=True)
+
+    def _drain_activation_results(self) -> None:
+        """Apply the activation worker's outcome on Tk's owning thread."""
+
+        latest: Optional[tuple[str, Any]] = None
+        while True:
+            try:
+                latest = self._activation_results.get_nowait()
+            except queue.Empty:
+                break
+        if latest is None:
+            return
+        kind, payload = latest
+        if kind == "preview":
+            self._continue_activation_after_preview(payload)
+            return
+        if kind == "confirm":
+            self._apply_activation_result(payload)
+            return
+        # Both error shapes: nothing was changed on the server, so the current
+        # entitlement stays exactly as it was.
+        LOG.warning("license activation transport failed: %s", payload)
+        self._end_activation("授权验证失败，请稍后重试。")
+        try:
+            from tkinter import messagebox
+            messagebox.showerror(
+                "授权失败", str(payload) or "激活验证失败", parent=self._root,
+            )
+        except Exception:
+            LOG.debug("activation failure alert could not open", exc_info=True)
+
+    def _continue_activation_after_preview(self, preview: Any) -> None:
+        """Tk step: show the non-blocking binding confirmation window."""
+
+        if not getattr(self, "_activation_in_flight", False):
+            # The watchdog already gave the panel back; this answer is late.
+            LOG.info("activation preview arrived after its timeout; ignored")
+            return
+        if not getattr(preview, "ok", False) or not getattr(preview, "transfer_token", ""):
+            message = getattr(preview, "message", "") or "该授权码无法激活。"
+            self._end_activation()
             try:
                 from tkinter import messagebox
-                messagebox.showerror("授权失败", preview.message, parent=self._root)
+                messagebox.showerror("授权失败", message, parent=self._root)
             except Exception:
                 LOG.debug("activation preview refusal alert could not open", exc_info=True)
             return
+        self._pause_activation_watchdog_for_confirmation()
         try:
-            from tkinter import messagebox
-            if preview.bound_elsewhere:
-                old_id = preview.bound_equipment_id or "未知设备"
-                prompt = (
-                    f"该授权码当前绑定设备：{old_id}。\n\n"
-                    "确认后将解绑该设备并绑定到当前设备。"
-                    "原设备将在下一次授权校验时停止运行。\n\n"
-                    "确定要更换授权吗？"
-                )
-            else:
-                prompt = "该授权码尚未绑定设备。\n\n确定要激活到当前设备吗？"
-            if not messagebox.askyesno("确认授权", prompt, parent=self._root):
-                return
+            self._show_activation_confirmation(preview)
         except Exception:
-            LOG.exception("activation transfer confirmation dialog could not open")
-            return
-        # Supersede a pending heartbeat only after the customer has
-        # deliberately confirmed the server's preview.
-        self._license_heartbeat_generation += 1
-        self._license_online_validation_pending = False
-        activation_status = confirm_activation_transfer_via_server(preview.transfer_token)
+            LOG.exception("activation transfer confirmation window could not open")
+            self._end_activation()
+
+    def _show_activation_confirmation(self, preview: Any) -> None:
+        """Open a modal-looking window without blocking the Tk poll loop."""
+
+        root = getattr(self, "_root", None)
+        if root is None:
+            raise RuntimeError("activation confirmation has no Tk root")
+        import tkinter as tk
+        from tkinter import ttk
+
+        self._close_activation_confirm_window()
+        if getattr(preview, "bound_elsewhere", False):
+            old_id = getattr(preview, "bound_equipment_id", "") or "未知设备"
+            prompt = (
+                f"该授权码当前绑定设备：{old_id}。\n\n"
+                "确认后将解绑该设备并绑定到当前设备。\n"
+                "原设备将在下一次授权校验时停止运行。\n\n"
+                "确定要更换授权吗？"
+            )
+        else:
+            prompt = "该授权码尚未绑定设备。\n\n确定要激活到当前设备吗？"
+        token = str(getattr(preview, "transfer_token", "") or "")
+        if not token:
+            raise RuntimeError("activation preview did not supply a transfer token")
+
+        top = tk.Toplevel(root)
+        top.title("确认授权")
+        top.transient(root)
+        top.resizable(False, False)
+        self._activation_confirm_window = top
+        body = ttk.Frame(top, padding=(18, 14))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=prompt, justify="left", anchor="w").pack(
+            fill="both", expand=True,
+        )
+        actions = ttk.Frame(body)
+        actions.pack(fill="x", pady=(16, 0))
+
+        def cancel() -> None:
+            if not getattr(self, "_activation_in_flight", False):
+                return
+            LOG.info("activation cancelled by the operator at the confirm window")
+            self._end_activation("已取消激活。")
+
+        def confirm() -> None:
+            if not getattr(self, "_activation_in_flight", False):
+                return
+            self._close_activation_confirm_window()
+            # Supersede a pending heartbeat only after the customer has
+            # deliberately confirmed the server's preview.
+            self._license_heartbeat_generation += 1
+            self._license_online_validation_pending = False
+            self._announce_activation_busy()
+            self._arm_activation_watchdog()
+            try:
+                self._control_status.configure(text="正在激活授权…")
+            except Exception:
+                LOG.debug("activation status line could not be updated", exc_info=True)
+            self._start_activation_confirm(token)
+
+        ttk.Button(actions, text="取消", command=cancel).pack(side="right")
+        confirm_button = ttk.Button(actions, text="确认", command=confirm)
+        confirm_button.pack(side="right", padx=(0, 8))
+        top.protocol("WM_DELETE_WINDOW", cancel)
+        top.bind("<Escape>", lambda _event: cancel())
+        top.bind("<Return>", lambda _event: confirm())
+        top.update_idletasks()
+        try:
+            x = root.winfo_rootx() + max(0, (root.winfo_width() - top.winfo_width()) // 2)
+            y = root.winfo_rooty() + max(0, (root.winfo_height() - top.winfo_height()) // 2)
+            top.geometry(f"+{x}+{y}")
+        except Exception:
+            LOG.debug("activation confirmation window could not be centered", exc_info=True)
+        try:
+            top.grab_set()
+            top.lift()
+            confirm_button.focus_set()
+        except Exception:
+            LOG.debug("activation confirmation window could not take focus", exc_info=True)
+        self._control_status.configure(text="授权码已验证，请确认授权操作。")
+
+    def _apply_activation_result(self, activation_status: LicenseStatus) -> None:
+        """Tk step: apply the confirmed verdict exactly as before."""
+
+        code = str(getattr(self, "_activation_code", "") or "")
+        prior_status = getattr(self, "_activation_prior_status", None)
+        self._end_activation()
         if not activation_status.valid:
             # A stale/failed transfer must never remove a still-valid local
             # entitlement merely because the server rejected phase two.
-            self._license_status = prior_status
+            if prior_status is not None:
+                self._license_status = prior_status
             self._refresh_license_ui()
             try:
                 from tkinter import messagebox
-                messagebox.showerror("授权失败", activation_status.message, parent=self._root)
+                messagebox.showerror(
+                    "授权失败", activation_status.message, parent=self._root,
+                )
             except Exception:
                 LOG.debug("activation transfer refusal alert could not open", exc_info=True)
             return
@@ -8048,6 +8421,7 @@ class UiWorker(threading.Thread):
             # It is safe even when the replacement binds to this same device.
             self._self_unbound_this_session = False
             self._license_session_locked = False
+            self._resume_license_heartbeat_after_activation()
             self._refresh_license_ui()
             LOG.info("license activated id=%s", self._license_status.license_id)
             self._set_license_visual_lock(False)
@@ -9841,6 +10215,17 @@ class UiWorker(threading.Thread):
                 AUTO_LIE_LOG.warning(
                     "自动过测谎: pass ended before completion; confirmation click and patrol resume are skipped"
                 )
+                if self._pass_served_by_local():
+                    try:
+                        import local_lie_service
+                        local_lie_service.report_live_failure(
+                            "backend_aborted", "本地测谎 pass 在完成前异常结束",
+                        )
+                    except Exception:
+                        AUTO_LIE_LOG.debug(
+                            "本地测谎 abnormal-end report could not be queued",
+                            exc_info=True,
+                        )
                 if hasattr(self, "_api_test_status"):
                     self._api_test_status.configure(
                         text="自动过测谎: 后端中断，未点击确认也未恢复运行；请按 Esc 处理。"
@@ -16734,6 +17119,13 @@ class UiWorker(threading.Thread):
         # 依赖预检：主环境回退时快速确认 torch/ultralytics/mss/cv2 可用
         # （find_spec 不真正导入，秒级完成）。
         if using_main_env:
+            # The probe is a real subprocess (30 s ceiling) on Tk's thread, so a
+            # cold interpreter can hold the window: lease it like activation, or
+            # a relaunch would judge this copy wedged and terminate it.
+            try:
+                instance_state.declare_busy(45.0, "yolo-dependency-probe")
+            except Exception:  # noqa: BLE001 - the lease is a safety net only
+                LOG.debug("yolo probe lease could not be published", exc_info=True)
             try:
                 probe = subprocess.run(
                     [str(python), "-c",
@@ -16747,6 +17139,10 @@ class UiWorker(threading.Thread):
                            and probe.stdout.strip().endswith("True"))
             except Exception:
                 deps_ok = False
+            try:
+                instance_state.clear_busy(reason="yolo-dependency-probe")
+            except Exception:  # noqa: BLE001 - the lease expires by itself
+                LOG.debug("yolo probe lease could not be cleared", exc_info=True)
             if not deps_ok:
                 self._yolo_status.configure(
                     text="缺少 YOLO 依赖（torch/ultralytics/mss/cv2）。"

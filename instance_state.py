@@ -10,7 +10,9 @@ visible effect is a process that appears and vanishes - the "flash close".
 This module carries the missing fact through two small files under ``work``:
 
 * ``instance.json`` - published once by the owning copy (pid, exe, root,
-  version, start time).  Every start overwrites it.
+  version, start time), plus an optional ``busy_until`` lease that a long
+  deliberate operation (activation, licence round trips) declares so a second
+  launch refuses instead of killing live work.  Every start overwrites it.
 * ``instance.beat`` - mtime refreshed by the owning copy's UI poll (throttled).
 
 A frozen poll leaves a stale beat, which lets a fresh launch recognise a
@@ -33,6 +35,7 @@ from runtime_paths import application_root
 
 STATE_NAME = "instance.json"
 BEAT_NAME = "instance.beat"
+BUSY_NAME = "instance.busy"
 
 # How often the UI poll refreshes the beat.  Cheap (one os.utime) and far more
 # often than any meaningful poll stall, so a frozen poll is visible quickly.
@@ -48,15 +51,17 @@ STALLED_TAKEOVER_SECONDS = 120.0
 # message box that is not in front (it ended up behind the game), so nobody can
 # ever answer it.  That copy is dead weight and a relaunch must not be refused
 # because of it, so short silence is enough once that shape is recognised.
-UNSEEN_DIALOG_SECONDS = 10.0
+UNSEEN_DIALOG_SECONDS = 30.0
 
 # A main window that does not answer ``WM_NULL`` is the cheapest possible proof
-# that the copy is wedged, and Windows itself calls a window hung after 5 s.  The
-# field case that forced this: a restarted instance froze on the licence step in
-# bursts (a 3 s HTTP probe held a lock the Tk thread wanted), so its beat stayed
-# only a few seconds stale - above that, the old 10 s rule refused the second
-# launch (the "flash close") and the third one worked once the freeze ended.
-UNRESPONSIVE_WINDOW_SECONDS = 5.0
+# that the copy is wedged.  Windows itself calls a window hung after 5 s, but a
+# window that cannot pump for five seconds is NOT proof that the operator wants
+# it killed: the activation step holds the Tk thread for a pinned-TLS round trip
+# (10 s per request), and a second launch during that window terminated the copy
+# in the middle of "确认授权" - the application simply vanished at the dialog.
+# Only a sustained freeze is a takeover; a short one is a refusal the operator
+# can resolve by pressing the button again.
+UNRESPONSIVE_WINDOW_SECONDS = 30.0
 
 # Owner that published NO liveness record at all (an instance started by a build
 # from before this channel existed, or a record lost before the first publish).
@@ -181,6 +186,90 @@ def state_path(root: Path | str | None = None) -> Path:
 
 def beat_path(root: Path | str | None = None) -> Path:
     return work_dir(root) / BEAT_NAME
+
+
+def busy_path(root: Path | str | None = None) -> Path:
+    return work_dir(root) / BUSY_NAME
+
+
+def declare_busy(seconds: float, reason: str = "", *, root: Path | str | None = None) -> None:
+    """Announce deliberate work that may hold the Tk thread for a while.
+
+    The activation round trip is the case that matters: it runs pinned-TLS
+    requests whose own timeout is 10 s each, so a window can stop answering
+    ``WM_NULL`` for longer than any sane "hung window" allowance.  Without a
+    lease, a second launch during that moment terminates this copy and the
+    application disappears in the middle of a dialog.  A lease turns the hidden
+    takeover back into the harmless refusal it was before (the second launch
+    logs why it refused and exits).
+
+    Best effort by design: a read-only install folder must never break the
+    operation that asked for the lease.
+    """
+
+    try:
+        path = busy_path(root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "pid": os.getpid(),
+            "until": time.time() + max(0.0, float(seconds)),
+            "reason": str(reason or "")[:80],
+        }
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(payload, ensure_ascii=True), encoding="utf-8")
+        temporary.replace(path)
+        touch_beat(root=root, force=True)
+    except Exception:  # noqa: BLE001 - liveness bookkeeping is optional
+        pass
+
+
+def clear_busy(
+    *, root: Path | str | None = None, reason: str | None = None,
+) -> None:
+    """Drop the lease declared by :func:`declare_busy` (this process only).
+
+    ``reason`` narrows it to the caller's own lease, so two independent users of
+    the same channel (activation, the YOLO dependency probe) cannot clear each
+    other's protection.
+    """
+
+    try:
+        path = busy_path(root)
+        if not path.exists():
+            return
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - an unreadable lease is stale
+            payload = {}
+        payload = payload if isinstance(payload, dict) else {}
+        if int(payload.get("pid") or 0) not in (0, os.getpid()):
+            return
+        if reason is not None and str(payload.get("reason") or "") != str(reason):
+            return
+        path.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001 - a stuck lease expires on its own
+        pass
+
+
+def busy_lease_seconds(
+    root: Path | str | None = None, *, pid: int | None = None,
+) -> Optional[float]:
+    """Remaining lease in seconds, or ``None`` when the owner is not busy.
+
+    ``pid`` asks about one specific owner: a lease left behind by a copy that
+    has since died must not shield an unrelated candidate from a takeover.
+    """
+
+    try:
+        payload = json.loads(busy_path(root).read_text(encoding="utf-8"))
+        until = float(payload.get("until") or 0.0)
+        holder = int(payload.get("pid") or 0)
+    except Exception:  # noqa: BLE001 - no lease is the normal state
+        return None
+    if pid is not None and holder not in (0, int(pid)):
+        return None
+    remaining = until - time.time()
+    return remaining if remaining > 0.0 else None
 
 
 def publish(pid: int | None = None, *, version: str = "", root: Path | str | None = None) -> None:
@@ -578,9 +667,13 @@ def stalled_owner(*, min_stale_seconds: float = STALLED_TAKEOVER_SECONDS,
     * **an unseen dialog** - the owner has a modal dialog that is not in front
       (it landed behind the game), so nobody will ever answer it;
       ``UNSEEN_DIALOG_SECONDS`` of silence is enough there;
-    * **an unresponsive window** - same short allowance.
+    * **an unresponsive window** - same allowance.
 
-    A responding main window means live work and is never interrupted.
+    Two owners are never taken over whatever their silence says: one that is in
+    the foreground (the operator can see and answer it, so killing it destroys
+    live work) and one that published a ``declare_busy`` lease (its message loop
+    is blocked by deliberate work, such as the activation round trip).  A
+    responding main window means live work and is never interrupted either.
 
     Without a record - an instance started by a build older than this channel,
     which is exactly what the field log showed ("owning instance pid(s): 7908"
@@ -634,12 +727,24 @@ def _verdict(
     )
     if not same_install:
         return None
+    # A declared lease means the owner is deliberately inside work that can
+    # block its own message loop (see ``declare_busy``).  Never take that copy
+    # over: the freeze is expected and it ends by itself.
+    if busy_lease_seconds(root, pid=pid) is not None:
+        return None
     window = main_window_of_pid(pid)
     responding = window_responding(window) if window is not None else None
     if responding:
         return None
     dialog = dialog_window_of_pid(pid)
-    unseen = dialog is not None and foreground_pid() != pid
+    owner_foreground = foreground_pid() == pid
+    if owner_foreground:
+        # The operator is looking at that window right now.  A copy that is in
+        # front can be answered by hand even when it is slow, so a hidden
+        # TerminateProcess would destroy the very interaction in progress - the
+        # reported "the app died at the 确认授权 dialog" shape.
+        return None
+    unseen = dialog is not None and not owner_foreground
     age = process_age_seconds(pid)
     reason: Optional[str] = None
     if beat_age is not None:
@@ -703,8 +808,9 @@ def _own_exe() -> str:
 
 __all__ = [
     "BEAT_INTERVAL_SECONDS", "IMAGE_NAME_PREFIXES", "NO_WINDOW_TAKEOVER_SECONDS",
-    "STALLED_TAKEOVER_SECONDS", "UNSEEN_DIALOG_SECONDS",
-    "assistant_pids", "beat_age_seconds", "beat_path", "describe_process",
+    "STALLED_TAKEOVER_SECONDS", "UNSEEN_DIALOG_SECONDS", "UNRESPONSIVE_WINDOW_SECONDS",
+    "assistant_pids", "beat_age_seconds", "beat_path", "busy_lease_seconds",
+    "busy_path", "clear_busy", "declare_busy", "describe_process",
     "dialog_window_of_pid", "foreground_pid", "main_window_of_pid",
     "process_age_seconds", "process_alive", "process_image_path", "publish",
     "read_state", "stalled_owner", "state_path", "terminate", "touch_beat",

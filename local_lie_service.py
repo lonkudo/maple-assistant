@@ -1137,6 +1137,9 @@ _desired_root: Optional[Path] = None
 # Consecutive launch attempts the supervisor has spent since the selection was
 # (re)applied or the service last answered.  See MAX_AUTO_START_ATTEMPTS.
 _start_attempts = 0
+# Exactly one diagnostic report is emitted for an outage episode.  A healthy
+# probe clears this latch; planned stop/restart paths never touch it.
+_failure_reported = False
 # When the 本地测谎 selection was applied, so the first start can wait for the
 # licence heartbeat instead of launching on the card an old session left behind
 # (CARD_REPLY_WAIT_SECONDS).
@@ -1235,6 +1238,7 @@ def _supervisor_job(root, interval: float) -> None:
                     _start_attempts = 0
                 gave_up_logged = False
                 gave_up_once = False
+                _clear_failure_report_latch()
             else:
                 with _lock:
                     attempts = int(_start_attempts or 0)
@@ -1556,6 +1560,7 @@ def supervisor_set_active(active: bool, app_root=None) -> None:
             # heartbeat wait both restart here.
             _start_attempts = 0
             _selected_at = time.monotonic()
+            _clear_failure_report_latch()
         selected_at = float(_selected_at or 0.0)
     if not has_online_card():
         LOG.info(
@@ -1798,6 +1803,45 @@ def note_failure(reason: str) -> None:
     text = str(reason or "").strip() or "本地测谎服务不可用"
     with _lock:
         _state.update(state="failed", note=text)
+
+
+def report_live_failure(failure_type: str, reason: str) -> None:
+    """Queue diagnostics only for a failure during an actual lie event.
+
+    Supervisor/pre-start launch trouble is intentionally excluded: the report
+    is for diagnosing service failures once normal local auto-lie use begins.
+    """
+
+    with _lock:
+        source = str(_state.get("root") or "")
+    _queue_failure_report(source, failure_type, reason)
+
+
+def _clear_failure_report_latch() -> None:
+    global _failure_reported
+    with _lock:
+        _failure_reported = False
+
+
+def _queue_failure_report(service_root: Path | str | None, failure_type: str, reason: str) -> None:
+    """Queue one compact diagnostic without delaying service recovery."""
+
+    global _failure_reported
+    with _lock:
+        if _failure_reported:
+            return
+        _failure_reported = True
+    try:
+        from local_lie_failure_reporter import queue_report
+        from versioning import version_label
+
+        root = install_root()
+        source = str(service_root or "").strip()
+        candidate = Path(source) if source else find_service_root(root)
+        queue_report(root, candidate if candidate.is_dir() else None, failure_type, reason, version_label())
+        LOG.info("local lie service: queued compact %s diagnostic report", failure_type)
+    except Exception:
+        LOG.debug("local lie service: diagnostic report could not be queued", exc_info=True)
 
 
 def service_credentials_path(app_root: Path | str) -> Optional[Path]:

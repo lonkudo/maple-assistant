@@ -561,11 +561,10 @@ def _capture_focused_game_frame(
     return capture_now()
 
 
-# 本地测谎 is fed at 7 fps (the vendor's frame_standard maximum) while a pass runs
-# and the shared capture is boosted to match; the pass then drops back to the
-# normal 5 fps source.  The cloud path stays at 5 fps on purpose: its WebSocket
-# service has no 3..7 contract, and nothing about it should change.
-LOCAL_LIE_FEED_FPS = 7.0
+# Both automatic-lie backends use the normal shared 5 fps source while a pass
+# runs. The local service accepts 3..7 fps, but 5 fps avoids a temporary capture
+# boost solely for one pass and matches the cloud cadence.
+LOCAL_LIE_FEED_FPS = 5.0
 CLOUD_LIE_FEED_FPS = 5.0
 
 
@@ -831,12 +830,17 @@ def main() -> int:
     # again, but only when THIS app started it.
     try:
         import local_lie_service
+        from local_lie_failure_reporter import start_pending_sender
 
         # Pre-start is owned by the 本地测谎 selection (supervisor_set_active): the
         # UI restores the saved backend at startup and starts/stops the service on
         # every change, so launching with 本地测谎 selected starts it immediately
         # and switching to 关闭/云端测谎 stops it again.
         local_lie_service.stop_supervisor()
+        # A previous process can close during the report's randomized 30-second
+        # delivery window.  Resume its compact diagnostics independently of
+        # whether 本地测谎 is selected for this run.
+        start_pending_sender(application_root(__file__))
     except Exception:  # noqa: BLE001 - a missing service folder is not fatal
         logging.getLogger(__name__).debug(
             "local lie service could not be scheduled", exc_info=True
@@ -2784,8 +2788,21 @@ def main() -> int:
                     log, frame_standard=frame_standard,
                 )
             except LocalLieError as exc:
+                # This opener runs only after a real lie window arrived.  Do
+                # not report background pre-start trouble; capture the failure
+                # that prevented normal local auto-lie initialization instead.
+                try:
+                    import local_lie_service
+                    local_lie_service.report_live_failure("init_failed", str(exc))
+                except Exception:
+                    auto_lie_logger.debug("本地测谎 init-failure report could not be queued", exc_info=True)
                 raise BackendError(str(exc)) from exc
             except (OSError, ValueError) as exc:
+                try:
+                    import local_lie_service
+                    local_lie_service.report_live_failure("init_failed", f"本地测谎连接失败：{exc}")
+                except Exception:
+                    auto_lie_logger.debug("本地测谎 init-failure report could not be queued", exc_info=True)
                 raise BackendError(f"本地测谎连接失败：{exc}") from exc
             return session.client, session.note, session.mimic
 
@@ -2874,13 +2891,9 @@ def main() -> int:
 
         local = str(backend).casefold() == "local"
         feed_fps = LOCAL_LIE_FEED_FPS if local else CLOUD_LIE_FEED_FPS
-        # The shared capture produces exactly the frames this pass consumes, so the
-        # 7 fps feed is a real capture rate, not a relabelled 5 fps one.  The boost
-        # is scoped to THIS pass: ``lie_active`` is raised on start and cleared on
-        # stop, and the ordinary interval is restored with it below.  Every other
-        # consumer keeps reading the same bus; only the rate changes while the pass
-        # runs, and the pass pauses patrol, so no frame-counted patrol logic (stall
-        # probes, climb watchdog, layer confirmation) is running during it.
+        # The shared capture produces exactly the frames this pass consumes. Both
+        # backends stay at the ordinary 5 fps cadence, so no temporary capture-rate
+        # boost occurs while the pass owns the feed.
         set_lie_interval = getattr(capture_worker, "set_lie_interval", None)
         if callable(set_lie_interval):
             set_lie_interval(
@@ -3420,7 +3433,6 @@ def main() -> int:
             try:
                 reconnect_worker.set_enabled(False)
                 countdown_worker.set_enabled(False)
-                lie_detector_worker.set_enabled(False)
             except Exception:
                 logging.exception("ABNORMAL STOP: disarming a background worker failed")
             try:
@@ -3726,74 +3738,18 @@ def main() -> int:
     )
 
     if ui_worker is not None:
-        # The detector forwards only a loose-grey candidate that also passed
-        # its centred 谎言探测仪 dialog signature.  Auto-lie adds the yellow
-        # player marker from that SAME shared capture: map-transition greys
-        # lack the dialog and login/blank surfaces lack the marker.  The probe
-        # never captures another frame and uses a private geometry detector,
-        # so it cannot disturb patrol's live minimap detector.
-        auto_lie_marker_geometry: dict[tuple[int, int], object] = {}
-        auto_lie_marker_detector = MinimapDetector(
-            fallback_region=minimap_region,
-            dedicated_crop=True,
-            opencv_size=MINIMAP_ANALYSIS_SIZE,
-        )
-        auto_lie_marker_miss_logged = False
-
-        def auto_lie_frame_has_marker(frame: object) -> bool:
-            try:
-                image = getattr(frame, "image", None)
-                if image is None:
-                    return False
-                image_size = image.size
-                detection = minimap_detector.retained_geometry(image_size)
-                if detection is None:
-                    detection = auto_lie_marker_geometry.get(image_size)
-                if detection is None:
-                    detection = minimap_calibration_from_dict(
-                        config_store.read_section("minimap_calibration"), image_size
-                    )
-                    if detection is not None:
-                        auto_lie_marker_geometry[image_size] = detection
-                if detection is None:
-                    # Automatic lie may be enabled before the first patrol
-                    # start on a map. This private fallback runs only for a
-                    # grey-box candidate and never alters patrol geometry.
-                    detection = auto_lie_marker_detector.detect(image)
-                marker_rgb = np.asarray(
-                    image.crop(detection.analysis_box).convert("RGB")
-                )
-                return detect_yellow_diamond(marker_rgb) is not None
-            except Exception:
-                auto_lie_logger.debug(
-                    "自动过测谎: same-frame marker gate could not inspect the candidate",
-                    exc_info=True,
-                )
-                return False
-
         def forward_auto_lie_candidate(match: object, frame: object) -> None:
-            nonlocal auto_lie_marker_miss_logged
             if match is None:
-                auto_lie_marker_miss_logged = False
                 ui_worker.on_lie_event_for_api(None)
                 return
-            if auto_lie_frame_has_marker(frame):
-                auto_lie_marker_miss_logged = False
-                # Preserve the same capture's client rectangle for the
-                # automatic pass's human cursor entry.  It must not assume a
-                # fixed 1366x768 window or take a second screenshot just to
-                # learn where the game client is on this desktop.
-                ui_worker.on_lie_event_for_api(
-                    match,
-                    getattr(frame, "window_rect", None),
-                )
-                return
-            if not auto_lie_marker_miss_logged:
-                auto_lie_logger.info(
-                    "自动过测谎: grey lie square ignored because the yellow marker "
-                    "is absent in the same capture"
-                )
-                auto_lie_marker_miss_logged = True
+            # Three consecutive grey-square scans are the whole first-stage
+            # gate.  Do not require a same-frame yellow marker: that check
+            # rejected real lie windows whenever minimap recognition missed a
+            # single transitional frame.
+            ui_worker.on_lie_event_for_api(
+                match,
+                getattr(frame, "window_rect", None),
+            )
 
         # The callback only raises a flag; the panel's Tk thread services it,
         # so nothing Tk is touched from the detector thread.

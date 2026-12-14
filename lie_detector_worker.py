@@ -34,22 +34,12 @@ LIE_SQUARE_COLOR = (201, 206, 208)  # #c9ced0
 # HUD size still keeps the detector specific to this square.
 LIE_COLOR_TOLERANCE = 14
 REFERENCE_LIE_SQUARE_SIZE = (76, 76)
-# ONE matching scan IS the alarm.  v1.3.4x briefly required two consecutive
-# matching scans (to stop a 钉钉 "测谎警报" that arrived with no lie on screen on
-# 2026-11-15) and that silently removed the alarm: the grey #c9ced0 block is a
-# TRANSITIONAL state.  Measured on the diagnostic recordings the recorder starts
-# on the first sighting, then counts how many of the following frames still match:
-#
-#   screenshots/lie_20261111_123022 : 142 frames, 1 match (frame 0, x=126 y=291)
-#   screenshots/lie_20261020_195633 : 144 frames, 0 matches
-#
-# The next frame already shows the popup brighter (#f3f4f7, 46 grey levels above
-# the target), so a second consecutive match never happens and "two scans" means
-# "never alert" (verified by replaying those recordings through this worker: 0
-# alarms, 0 flashes).  The operator's field rule for 1.3.34 stands: sound the
-# alarm on the first sighting; a rare false alarm is cheaper than a missed one.
-# If a false 警报 ever needs to be filtered again, gate on the lie WINDOW (or its
-# contents), never on the number of consecutive grey-square frames.
+# A first-stage candidate must remain visible for three consecutive detector
+# scans.  This replaces the former same-frame yellow-marker gate: map/loading
+# greys do not persist, while a confirmed lie candidate no longer depends on a
+# one-frame minimap/marker result.  With the normal 0.20 s scan cadence this
+# confirmation takes about 0.4–0.6 seconds from the first matching frame.
+LIE_SQUARE_CONFIRM_FRAMES = 3
 
 
 def scaled_lie_square_size(width: int, height: int) -> tuple[int, int]:
@@ -157,6 +147,7 @@ class LieDetectorWorker(threading.Thread):
             time.monotonic() + self.scan_interval if enabled else None
         )
         self._alerted_for_current_event = False
+        self._square_match_streak = 0
         # Rate limit for the "almost #c9ced0" diagnostic (see _log_near_miss).
         self._last_near_miss_log = 0.0
 
@@ -175,6 +166,7 @@ class LieDetectorWorker(threading.Thread):
                 now + self.scan_interval if self._enabled else None
             )
             self._alerted_for_current_event = False
+            self._square_match_streak = 0
         LOG.info("lie detector alert %s", "enabled" if enabled else "disabled")
 
     def set_sound_enabled(self, enabled: bool) -> None:
@@ -247,27 +239,27 @@ class LieDetectorWorker(threading.Thread):
         match: Optional[tuple[int, int, int, int]],
         frame: Any = None,
     ) -> None:
-        """Alert on the first sighting of a grey square, once per event.
-
-        The alarm is *not* delayed for confirmation: the #c9ced0 block only
-        matches on the transitional frame of a real lie window (see the note on
-        ``REFERENCE_LIE_SQUARE_SIZE``), so waiting for a second matching scan
-        means never alerting.  ``_alerted_for_current_event`` keeps one alarm
-        per window: the callbacks keep receiving every scan of a window that
-        stays up, but the 声音 / 闪烁 / 消息 fire again only after a scan with no
-        match clears the flag - which is what makes a *second* lie window alert.
-        """
+        """Confirm three consecutive grey-square scans, once per event."""
 
         should_alert = False
+        notify_callbacks = False
         with self._lock:
             if not self._enabled:
                 return
             if match is None:
+                notify_callbacks = self._alerted_for_current_event
                 self._alerted_for_current_event = False
-            elif not self._alerted_for_current_event:
-                self._alerted_for_current_event = True
-                should_alert = True
+                self._square_match_streak = 0
+            else:
+                self._square_match_streak += 1
+                if self._square_match_streak >= LIE_SQUARE_CONFIRM_FRAMES:
+                    notify_callbacks = True
+                    if not self._alerted_for_current_event:
+                        self._alerted_for_current_event = True
+                        should_alert = True
             callbacks = list(self._lie_seen_callbacks)
+        if not notify_callbacks:
+            return
         # Every listener runs isolated: one broken consumer (or a slow
         # recorder) must never break the alert loop or other listeners.
         for callback in callbacks:

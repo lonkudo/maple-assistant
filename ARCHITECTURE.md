@@ -771,6 +771,23 @@ left over from the previous run is waited for up to
 `STALE_SERVICE_GRACE_SECONDS = 8` and adopted as `external` if it answers; it is
 never killed, because a hand-started service must keep running.
 
+**Local-service diagnostic reporting is not service supervision.**
+`local_lie_failure_reporter.py` has its own durable JSON outbox at
+`work/local_lie_failure_reports.json`, so it never holds the supervisor lock,
+waits on Tk, or changes a service restart decision. The report is created only
+from the local backend opener after a real lie window arrives (`init_failed`), or
+from the pass lifecycle when that local pass ends before completion
+(`backend_aborted`). Pre-start attempts, their 3-second retries, an exhausted
+launch budget, selection changes and planned shutdown are intentionally excluded.
+At enqueue time it reads the newest `*.log` from the resolved vendor
+`data/logs` directory, redacts card/key-like values and truncates the complete
+line tail to 2,048 UTF-8 bytes. The sender independently waits a persisted random
+0–30 second due time, posts only `{id, type, version, equipment_id, at, detail}`
+over the existing pinned TLS transport, and retries with backoff/jitter. It sends
+no license, fingerprint, CT card or files. The activation server deduplicates the
+UUID into `LocalLieServiceFailureReport`; staff-only console APIs provide
+equipment-ID filtering, paging and an audited clear-all operation.
+
 `time_drug_worker.TimeDrugWorker` owns `饲料` (`buff1`) and `补药` (`buff2`). They are
 consumed by the press, so each refresh is exactly ONE 150 ms press
 (`TIME_DRUG_TAP_HOLD_SECONDS`), sent directly and never through the arbiter; a held

@@ -2319,6 +2319,19 @@ The local-event reply also carries additive device-local total/today/yesterday
 counters. `local_lie_service.report_local_pass()` hands that reply to the Tk-owned
 header queue, so no extra statistics poll is made after a local pass.
 
+Local-service failure diagnostics are a separate, compact path. They are queued
+only when a real lie window cannot initialize the selected local backend, or when
+an active local pass ends before completion; background pre-start/retry failures
+are deliberately not reported. The client takes the newest text log under the
+resolved service `data\logs` directory, redacts card/key-like values, keeps at
+most 2,048 UTF-8 bytes, and persists a small outbox record under
+`work\local_lie_failure_reports.json`. Each row waits a random 0–30 seconds
+before `POST /api/v1/local-lie-service-failure-report`; retries are durable and
+carry no activation/fingerprint payload. The public equipment ID, failure type,
+version and compact diagnostic text are stored in `LocalLieServiceFailureReport`.
+The operator console's **本地异常** tab searches by equipment ID, paginates the
+reports, expands the saved text, and offers a confirmed, audited clear-all action.
+
 ### The packaged service (2026-11 build)
 
 | Item | Value |
