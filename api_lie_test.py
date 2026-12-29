@@ -44,6 +44,7 @@ from autolie_api.logs import RunLog
 from image_io import save_screenshot
 from lie_roi_geometry import resolve_lie_roi_box
 from rtf1_burst import Rtf1BurstSession
+from target_smoothing import AdaptiveTargetSmoother
 
 LOG = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent
@@ -163,6 +164,9 @@ class ApiLieTestWorker(threading.Thread):
         # Off by default so a test or an offline drill never grabs the real cursor; the assistant turns
         # it on for the automatic pass.
         self.aim_enabled = bool(aim_enabled)
+        self.new_trajectory_enabled = True
+        from trajectory_settings import DEFAULTS
+        self.trajectory_settings = dict(DEFAULTS)
         # Draw the aim while the pass runs (the video drill draws it in its own window; here it is an
         # overlay crosshair on the game at the answered SCREEN point).
         self.aim_overlay = aim_overlay
@@ -196,6 +200,7 @@ class ApiLieTestWorker(threading.Thread):
         self._auto_lie_entry_ready = True
         self._auto_lie_entry_pending_target: Optional[tuple[float, float]] = None
         self._auto_lie_entry_first_target_buffered = False
+        self._target_smoother = AdaptiveTargetSmoother()
         self._sleep = sleep
         self._stop_request = threading.Event()
         self._lock = threading.Lock()
@@ -356,6 +361,7 @@ class ApiLieTestWorker(threading.Thread):
         try:
             from api_lie_video import aim_module, ensure_aim_path
 
+            self._target_smoother = AdaptiveTargetSmoother(deadband=self.trajectory_settings["filter_deadband"], near_weight=self.trajectory_settings["near_weight"])
             ensure_aim_path()
             _aim = aim_module()
             self._aim = _aim.MouseAimController(
@@ -364,8 +370,8 @@ class ApiLieTestWorker(threading.Thread):
                 # physical screen point.  Follow it at 120 Hz with a bounded
                 # accelerate/brake profile instead of the former one-hop cursor
                 # jump.  A 2px settle band keeps an answered point still.
-                max_speed_px_s=2400.0,
-                dead_band_px=2.0,
+                max_speed_px_s=self.trajectory_settings["live_speed"] if self.new_trajectory_enabled else 2400.0,
+                dead_band_px=self.trajectory_settings["live_deadband"] if self.new_trajectory_enabled else 2.0,
                 confidence_threshold=0.0,
                 target_stale_seconds=1.0,
                 # MOTION IS LINEAR (operator 2026-11-23: "motion back to original
@@ -373,7 +379,9 @@ class ApiLieTestWorker(threading.Thread):
                 # its jitter/pause logic stay in MouseAimController - it is simply
                 # not requested any more, so the cursor follows the original
                 # bounded accelerate/brake path again.
-                motion_profile="linear",
+                motion_profile="abcurves" if self.new_trajectory_enabled else "linear",
+                target_delay_max_seconds=self.trajectory_settings["delay_ms"] / 1000.0 if self.new_trajectory_enabled else 0.0,
+                trajectory_settings=self.trajectory_settings,
                 acceleration_px_s2=9000.0,
                 deceleration_px_s2=10000.0,
             )
@@ -424,6 +432,8 @@ class ApiLieTestWorker(threading.Thread):
         if not self.aim_enabled:
             return
         with self._auto_lie_entry_lock:
+            if self.new_trajectory_enabled:
+                screen_x, screen_y = self._target_smoother.update(screen_x, screen_y)
             if self._auto_lie_entry_active and not self._auto_lie_entry_ready:
                 # The first result can arrive while the cursor is still moving
                 # through the selected edge/centre path.  Keep only the latest

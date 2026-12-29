@@ -43,6 +43,7 @@ from autolie_api.intergration import (
 from autolie_api.logs import RunLog
 from autolie_api.mock_backend import detect_bright_blob
 from lie_roi_geometry import resolve_lie_roi_box
+from target_smoothing import AdaptiveTargetSmoother
 
 LOG = logging.getLogger("api_auto_lie")
 ROOT = Path(__file__).resolve().parent
@@ -251,6 +252,42 @@ class VideoDrillWindow:
         except Exception:
             LOG.debug("video window status update failed", exc_info=True)
 
+    def replay_cursor_trace(self, points, source_size):
+        """Animate recorded cursor positions at their original timing; never move the mouse."""
+        width, height = source_size
+        width, height = max(1, int(width)), max(1, int(height))
+        canvas = np.zeros((height, width, 3), dtype=np.uint8)
+        self.pause_button.configure(state="disabled")
+        self.mouse_button.configure(state="disabled")
+        if not points:
+            self.update_frame(canvas, "没有可回放的光标轨迹；按 Esc 关闭")
+            return
+        start = time.monotonic()
+        first_time = points[0][0]
+        index = 0
+        previous = None
+
+        def tick():
+            nonlocal index, previous
+            if not self.is_open:
+                return
+            elapsed = time.monotonic() - start
+            while index < len(points) and points[index][0] - first_time <= elapsed:
+                _, x, y = points[index]
+                point = (max(0, min(width - 1, int(round(x * width)))),
+                         max(0, min(height - 1, int(round(y * height)))))
+                if previous is None:
+                    cv2.circle(canvas, point, 2, (0, 0, 255), -1)
+                else:
+                    cv2.line(canvas, previous, point, (0, 0, 255), 2, cv2.LINE_AA)
+                previous = point
+                index += 1
+            finished = index >= len(points)
+            self.update_frame(canvas, "光标轨迹回放完成；按 Esc 关闭" if finished else "正在回放光标轨迹；按 Esc 关闭")
+            if not finished:
+                self.top.after(16, tick)
+        tick()
+
     def set_mouse_enabled(self, enabled: bool) -> None:
         self._mouse_on = bool(enabled)
         try:
@@ -320,6 +357,9 @@ class VideoDrillWorker(threading.Thread):
         self.use_mimic = bool(use_mimic)
         self.loop_video = bool(loop_video)
         self.aim_enabled = bool(aim_enabled)
+        self.new_trajectory_enabled = True
+        from trajectory_settings import DEFAULTS
+        self.trajectory_settings = dict(DEFAULTS)
         self.await_seconds = max(0.0, float(await_seconds))
         self.window_title = str(window_title)
         self.log_folder = Path(log_folder) if log_folder is not None else None
@@ -338,9 +378,13 @@ class VideoDrillWorker(threading.Thread):
         self.mouse_enabled = threading.Event()
         self.mouse_enabled.set()
         self._aim: Any = None
+        self._target_smoother = AdaptiveTargetSmoother()
         self._suspended: list = []
         self.restore_cursor = True
         self._cursor_origin: Optional[tuple[float, float]] = None
+        self._trace_lock = threading.Lock()
+        self._cursor_trace = []
+        self._trace_recording = True
         # Filled from the video header before the aiming session starts.  The
         # 1366x768 preset is only a safe fallback for malformed video files.
         self._source_size: tuple[int, int] = ROI_CLIENT
@@ -403,10 +447,16 @@ class VideoDrillWorker(threading.Thread):
         try:
             _aim = _aim_module()
             MouseAimController, claim_cursor = _aim.MouseAimController, _aim.claim_cursor
+            self._target_smoother = AdaptiveTargetSmoother(deadband=self.trajectory_settings["filter_deadband"], near_weight=self.trajectory_settings["near_weight"])
 
             self._aim = MouseAimController(self._source_size[0], self._source_size[1],
-                                           dead_band_px=6.0, confidence_threshold=0.0,
-                                           target_stale_seconds=1.0)
+                                           dead_band_px=self.trajectory_settings["video_deadband"] if self.new_trajectory_enabled else 6.0, confidence_threshold=0.0,
+                                           max_speed_px_s=self.trajectory_settings["video_speed"] if self.new_trajectory_enabled else 2000.0,
+                                           target_stale_seconds=1.0,
+                                           motion_profile="abcurves" if self.new_trajectory_enabled else "linear",
+                                           on_cursor_moved=self._record_cursor,
+                                           target_delay_max_seconds=self.trajectory_settings["delay_ms"] / 1000.0 if self.new_trajectory_enabled else 0.0,
+                                           trajectory_settings=self.trajectory_settings)
             self._suspended = claim_cursor(self._aim)
             self._aim.set_enabled(True, silent=True)
             self._report("aim", "鼠标跟随已开启（F8 关闭，鼠标只会在视频画面内移动）")
@@ -430,6 +480,20 @@ class VideoDrillWorker(threading.Thread):
             LOG.debug("cursor release failed", exc_info=True)
         self._aim = None
 
+    def _record_cursor(self, x, y, timestamp):
+        rect = self.image_rect
+        if not self._trace_recording or not self._usable_rect(rect):
+            return
+        left, top, right, bottom = rect
+        nx, ny = (x - left) / (right - left), (y - top) / (bottom - top)
+        if 0 <= nx <= 1 and 0 <= ny <= 1:
+            with self._trace_lock:
+                self._cursor_trace.append((float(timestamp), nx, ny))
+
+    def cursor_trace_snapshot(self):
+        with self._trace_lock:
+            return list(self._cursor_trace), self._source_size
+
     @staticmethod
     def _usable_rect(rect: Optional[tuple[int, int, int, int]]) -> bool:
         """A picture rectangle we are willing to aim into.
@@ -452,7 +516,9 @@ class VideoDrillWorker(threading.Thread):
             return
         try:
             self._aim.set_region(*rect)
-            self._aim.push_target(client_x, client_y, 1.0, "api")
+            smooth_x, smooth_y = (self._target_smoother.update(client_x, client_y)
+                                  if self.new_trajectory_enabled else (client_x, client_y))
+            self._aim.push_target(smooth_x, smooth_y, 1.0, "api")
         except Exception:
             LOG.debug("aim push failed", exc_info=True)
 
@@ -957,6 +1023,7 @@ class VideoDrillWorker(threading.Thread):
             }
             log.summary(summary)
             self._report("logs", str(log.folder))
+            self._trace_recording = False
             self._report("done", f"sent={sent} answered={answered} holds={holds} "
                                  f"rounds={rounds} reconnects={reconnects} "
                                  f"misses={misses} loops={loops} "
@@ -971,6 +1038,7 @@ class VideoDrillWorker(threading.Thread):
                 pass
             self._report("failed", f"{type(exc).__name__}: {exc}")
         finally:
+            self._trace_recording = False
             health_stop.set()
             if health_thread is not None:
                 health_thread.join(timeout=1.0)

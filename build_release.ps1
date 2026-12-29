@@ -204,6 +204,21 @@ End Sub
 )
 
 # --- countdown reminder sound -----------------------------------------------
+$abcCode = Join-Path $root "abcurves"
+$abcModels = Join-Path $root "abcurves_models"
+if (-not (Test-Path (Join-Path $abcModels "continuous\weights.npz")) -or -not (Test-Path $abcCode)) {
+    throw "ABCurves code or continuous model assets are missing."
+}
+Get-ChildItem -LiteralPath $abcCode -Recurse -File | Where-Object {
+    $_.FullName -notmatch '[\\/]__pycache__[\\/]' -and $_.Extension -notin '.pyc', '.nbc', '.nbi'
+} | ForEach-Object {
+    $relative = $_.FullName.Substring($abcCode.Length + 1)
+    $target = Join-Path (Join-Path $out 'abcurves') $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+    Copy-Item -LiteralPath $_.FullName -Destination $target -Force
+}
+Copy-Item -LiteralPath $abcModels -Destination (Join-Path $out 'abcurves_models') -Recurse
+
 $soundIn = Join-Path $root "sound"
 if (Test-Path $soundIn) {
     Copy-Item $soundIn (Join-Path $out "sound") -Recurse

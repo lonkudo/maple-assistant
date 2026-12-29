@@ -2395,6 +2395,7 @@ class UiWorker(threading.Thread):
                 "NumericValueDisabled.TLabel",
                 font=("Segoe UI", 10), foreground="#a0a0a0",
             )
+            style.configure("LocalLieTest.TButton", padding=(2, 1))
             style.configure("Locked.TButton", foreground="#777777")
             # 药品 rows use their own compact pair: the theme's internal padding
             # is what pushes a row's label away from its key button, so these
@@ -4066,8 +4067,8 @@ class UiWorker(threading.Thread):
             self._api_auto_lie_buttons: list[Any] = []
             for value, label in (
                 ("off", "关闭"),
-                ("cloud", "云端测谎"),
-                ("local", "本地测谎"),
+                ("cloud", "云测"),
+                ("local", "本地"),
             ):
                 button = ttk.Radiobutton(
                     auto_lie_row,
@@ -4127,9 +4128,26 @@ class UiWorker(threading.Thread):
             # while API_TEST_CLOUD_BUTTON_VISIBLE is false.
             self._api_test_slot = ttk.Frame(auto_lie_row)
             self._api_test_slot.pack(side="left", padx=(10, 0))
+            self._new_trajectory_var = tk.BooleanVar(value=True)
+            self._new_trajectory_check = ttk.Checkbutton(
+                auto_lie_row, text="新轨迹", variable=self._new_trajectory_var,
+                command=self._new_trajectory_changed,
+            )
+            self._new_trajectory_check.pack(side="left", padx=(3, 0))
+            from trajectory_settings import DEFAULTS, describe
+            self._trajectory_settings = dict(DEFAULTS)
+            self._trajectory_roll_button = ttk.Button(
+                auto_lie_row, text="摇参数", command=self._roll_trajectory_settings,
+                width=6, style="LocalLieTest.TButton", takefocus=False,
+            )
+            self._trajectory_roll_button.pack(side="left", padx=(2, 0))
+            self._trajectory_roll_hint = HoverTooltip(self._trajectory_roll_button, describe(self._trajectory_settings))
+            self._trajectory_roll_hint.set_enabled(True)
+            self._bind_key_tooltips.append(self._trajectory_roll_hint)
             self._api_test_local_button = ttk.Button(
                 self._api_test_slot,
-                text="测试本地测谎",
+                text="测本机",
+                width=6, style="LocalLieTest.TButton",
                 command=self._api_test_clicked,
                 takefocus=False,
             )
@@ -4145,7 +4163,7 @@ class UiWorker(threading.Thread):
                 self._api_test_slot.configure(
                     width=max(
                         self._api_test_local_button.winfo_reqwidth(),
-                        self._api_test_cloud_button.winfo_reqwidth(),
+                        self._api_test_cloud_button.winfo_reqwidth() if API_TEST_CLOUD_BUTTON_VISIBLE else 0,
                     ),
                     height=max(
                         self._api_test_local_button.winfo_reqheight(),
@@ -9018,6 +9036,14 @@ class UiWorker(threading.Thread):
     def _begin_api_test(self, video: Any, seconds: float) -> None:
         """Start the drill on *video* (the body of the former _api_test_clicked)."""
 
+        previous_window = getattr(self, "api_test_window", None)
+        if previous_window is not None:
+            try:
+                previous_window.close()
+            except Exception:
+                LOG.debug("previous video window could not be closed", exc_info=True)
+            self.api_test_window = None
+
         # This method is also reached from the service wait-tick, which never runs
         # the button handler, so every name the body needs is resolved HERE.  The
         # split of _api_test_clicked missed this one and every 试跑 died with
@@ -9085,6 +9111,8 @@ class UiWorker(threading.Thread):
             else:
                 worker = factory(video=video, results=self.api_test_results, display=display,
                                  seconds=seconds, key=key)
+            worker.new_trajectory_enabled = bool(self._new_trajectory_var.get())
+            worker.trajectory_settings = dict(self._trajectory_settings)
         except Exception:
             LOG.exception("api test: the video worker could not be created")
             try:
@@ -9247,6 +9275,9 @@ class UiWorker(threading.Thread):
 
         worker = getattr(self, "api_test_worker", None)
         if worker is not None:
+            if not worker.is_alive():
+                self._api_test_idle()
+                return
             try:
                 worker.request_stop()
             except Exception:
@@ -9396,7 +9427,7 @@ class UiWorker(threading.Thread):
                     if not getattr(self, "_api_test_local_backend", False):
                         self._enqueue_auto_lie_accounting("api-test")
                     self._report_local_lie_drill("success", detail)
-                    self._api_test_idle()
+                    self._begin_cursor_trace_replay()
                 elif state == "stopped":
                     self._set_api_test_status("已停止试跑")
                     self._report_local_lie_drill("aborted", detail)
@@ -9413,6 +9444,30 @@ class UiWorker(threading.Thread):
                     results.task_done()
                 except (AttributeError, ValueError):
                     pass
+
+    def _begin_cursor_trace_replay(self) -> None:
+        """Wait for cursor cleanup, then play the recording in the same window."""
+        worker = getattr(self, "api_test_worker", None)
+        window = getattr(self, "api_test_window", None)
+        if worker is None or window is None:
+            self._api_test_idle()
+            return
+        self._api_test_set_buttons("normal")
+
+        def start_when_stopped():
+            if getattr(self, "api_test_window", None) is not window:
+                return
+            if worker.is_alive():
+                self._root.after(100, start_when_stopped)
+                return
+            try:
+                points, size = worker.cursor_trace_snapshot()
+                window.replay_cursor_trace(points, size)
+            except Exception:
+                LOG.exception("cursor trace replay could not start")
+                self._set_api_test_status("光标轨迹回放失败")
+
+        start_when_stopped()
 
     def _drain_api_test_display(self) -> None:
         """Draw the newest video frame in the drill window and hand its rect back to the worker.
@@ -9526,6 +9581,20 @@ class UiWorker(threading.Thread):
         if mode == AUTOLIE_BACKEND_CLOUD:
             return "云端测谎"
         return "关闭"
+
+    def _roll_trajectory_settings(self) -> None:
+        from trajectory_settings import describe, roll
+        self._trajectory_settings = roll()
+        self._trajectory_roll_hint.text = describe(self._trajectory_settings)
+
+    def _new_trajectory_changed(self) -> None:
+        if bool(self._new_trajectory_var.get()):
+            try:
+                from abcurves_motion import start_warmup
+                start_warmup()
+            except Exception:
+                LOG.exception("ABCurves warmup could not start")
+        self._shutdown_on_change()
 
     def _api_auto_lie_backend_changed(self) -> None:
         """A radio in the 自动测谎 group was clicked.
@@ -9673,7 +9742,7 @@ class UiWorker(threading.Thread):
         allowed = access is not False
         local = buttons[2]
         wanted_state = "normal" if allowed else self.LOCAL_LIE_GREYED_STATE
-        wanted_text = "本地测谎" if allowed else "本地测谎（未开通）"
+        wanted_text = "本地" if allowed else "本地（未开通）"
         wanted_style = "TRadiobutton" if allowed else "Greyed.TRadiobutton"
         found_state = self._radio_state(local)
         found_text = self._radio_text(local)
@@ -10395,6 +10464,8 @@ class UiWorker(threading.Thread):
         self._api_auto_lie_pending = False
         try:
             worker = factory(backend=AUTOLIE_BACKEND_LOCAL) if local_backend else factory()
+            worker.new_trajectory_enabled = bool(self._new_trajectory_var.get())
+            worker.trajectory_settings = dict(self._trajectory_settings)
         except Exception as exc:
             AUTO_LIE_LOG.warning("自动过测谎 could not start", exc_info=True)
             if hasattr(self, "_api_test_status"):
@@ -15146,6 +15217,8 @@ class UiWorker(threading.Thread):
             "shutdown_enabled": bool(self._shutdown_enabled_var.get()),
             "shutdown_hours": round(float(self._shutdown_hours_var.get()), 1),
         }
+        if hasattr(self, "_new_trajectory_var"):
+            data["new_trajectory_enabled"] = bool(self._new_trajectory_var.get())
         if hasattr(self, "_player_check_var"):
             data["player_check_enabled"] = bool(self._player_check_var.get())
         if hasattr(self, "_disconnect_alert_var"):
@@ -17008,6 +17081,14 @@ class UiWorker(threading.Thread):
             # while _api_auto_lie_session_armed stayed False, so every real
             # lie event was silently ignored until the operator toggled it.
             saved_auto_lie = bool(data.get("auto_lie_api_enabled", False))
+            if hasattr(self, "_new_trajectory_var"):
+                self._new_trajectory_var.set(bool(data.get("new_trajectory_enabled", True)))
+                if self._new_trajectory_var.get():
+                    try:
+                        from abcurves_motion import start_warmup
+                        start_warmup()
+                    except Exception:
+                        LOG.exception("ABCurves warmup could not start")
             if hasattr(self, "_api_auto_lie_var"):
                 self._api_auto_lie_var.set(saved_auto_lie)
             # The backend travels with the selection, so a restart keeps 本地测谎

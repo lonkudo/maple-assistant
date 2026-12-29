@@ -116,6 +116,7 @@ DEFAULT_USER_CONFIG: dict[str, Any] = {
         # them in the user schema so an older user_config is upgraded with
         # explicit values even before its operator changes either checkbox.
         "auto_lie_api_enabled": False,
+        "new_trajectory_enabled": True,
         "auto_reconnect_enabled": False,
         "auto_reconnect_world": "蘑菇仔",
         "auto_reconnect_channel": 1,

@@ -48,6 +48,14 @@ This keeps patrol recovery, combat, alerts, and optional helpers from fighting o
                           └────────────────────────┘
 ```
 
+## Auto-lie cursor trajectory
+
+The desktop UI owns the saved **新轨迹** selection and an in-memory set of trajectory parameters. **摇参数** replaces that set with bounded random values; its tooltip displays them. When a live pass or local-video test starts, the worker receives a snapshot, so rolling during a pass does not alter the active controller. New configurations default to the ABCurves profile; an existing saved selection is respected.
+
+`api_lie_test.py` and `api_lie_video.py` create the exclusive `MouseAimController`. `target_smoothing.py` filters small target changes; `abcurves_motion.py` warms the ABCurves continuous model and leases its stream to one controller. The controller limits lateral and backwards motion and applies the selected speed, deadband, curve, retarget, and delay settings. If the model is unavailable, the controller logs and falls back to linear movement. With 新轨迹 off, the prior linear settings are used. The success-dialog confirmation follows the independent focus-and-click path rather than this trajectory controller.
+
+Video testing records the executed cursor path and shows it after playback. The local service handshake is refreshed after selecting a video. Python 3.11, ABCurves code, and its required model assets are included in the packaging flow; the standalone build freezes the application and ships its assets alongside it.
+
 ## Runtime ownership
 
 ### Application coordinator

@@ -365,7 +365,7 @@ try {
     $moduleArguments = @()
     $aimDirectory = Join-Path $stage "target_tracker"
     if (Test-Path (Join-Path $aimDirectory "mouse_aim_controller.py")) {
-        $moduleArguments = @("--include-module=mouse_aim_controller")
+        $moduleArguments = @("--include-module=mouse_aim_controller", "--include-module=abcurves.continuous", "--include-package=abcurves._continuous")
         $previousPythonPath = $env:PYTHONPATH
         $env:PYTHONPATH = if ($previousPythonPath) { "$aimDirectory;$previousPythonPath" } else { $aimDirectory }
     }

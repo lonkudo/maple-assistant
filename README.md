@@ -4,6 +4,16 @@ TodoHelper is a Windows desktop companion for recorded minimap patrols. It combi
 
 The assistant is designed around one principle: **automation must be observable, interruptible, and safe to stop**. Patrol input is disarmed until a patrol is explicitly started, and every worker uses the same foreground-window safeguards.
 
+## Cursor trajectory and current packages
+
+The current application is **TwistedGravity**. The normal ZIP is named `TwistedGravity-<version>.zip`, and the standalone ZIP is `TwistedGravity-release-<version>.zip`. The standalone package includes its runtime and does not require a separate Python installation; the normal package uses Python 3.11.
+
+The auto-lie controls offer **新轨迹**, selected by default for new configurations. With it enabled, the live pass and local-video test use the ABCurves cursor controller and filter small target changes. Disabling it selects the earlier linear tracking. **摇参数** rolls bounded trajectory settings; hover over it to see the current values. Settings apply to the next live pass or video test and last for the current application session. The selected trajectory setting is saved. The final success-dialog confirmation uses its separate click path.
+
+The video test displays a cursor-path replay after playback; close its window when finished. Local-service testing establishes a fresh handshake after video selection.
+
+ABCurves code and models are by Optima Manent, under the MIT License; the bundled dataset notice identifies the CC BY 4.0 terms. See [ABCurves](https://github.com/optima-manent/ABCurves) and `abcurves_models/LICENSE` and `abcurves_models/DATASET_LICENSE.md`.
+
 ## Install and start
 
 Two packages are published for each version:

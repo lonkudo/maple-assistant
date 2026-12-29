@@ -39,12 +39,14 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 from ctypes import wintypes
 from dataclasses import dataclass
 from math import hypot, sin
 import random
 from threading import Lock, Thread
 from time import monotonic, sleep
+LOG = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Win32 接口（仅移动鼠标，不注入点击）
 # ---------------------------------------------------------------------------
@@ -108,6 +110,7 @@ class _TargetSample:
     pushed_at: float
     screen_space: bool = False
     immediate: bool = False
+    ready_at: float = 0.0
 
 
 def widget_image_region(label, image_width: int, image_height: int):
@@ -322,6 +325,9 @@ class MouseAimController:
         motion_profile: str = "linear",
         acceleration_px_s2: float = 9000.0,
         deceleration_px_s2: float = 10000.0,
+        on_cursor_moved=None,
+        target_delay_max_seconds: float = 0.0,
+        trajectory_settings: dict | None = None,
     ) -> None:
         if video_width <= 0 or video_height <= 0:
             raise ValueError("video size must be positive")
@@ -343,13 +349,18 @@ class MouseAimController:
         # overshoot/correction before settling at a static point.
         profile = str(motion_profile or "linear").casefold()
         self._motion_profile = (
-            profile if profile in {"linear", "eased", "human"} else "linear"
+            profile if profile in {"linear", "eased", "human", "abcurves"} else "linear"
         )
         self._acceleration_px_s2 = max(1.0, float(acceleration_px_s2))
         self._deceleration_px_s2 = max(1.0, float(deceleration_px_s2))
+        self._on_cursor_moved = on_cursor_moved
+        self._target_delay_max_seconds = max(0.0, float(target_delay_max_seconds))
+        from trajectory_settings import DEFAULTS
+        self._trajectory_settings = {**DEFAULTS, **(trajectory_settings or {})}
 
         self._lock = Lock()
         self._target: _TargetSample | None = None
+        self._pending_target: _TargetSample | None = None
         self._region: tuple[int, int, int, int] | None = None
         self._enabled = bool(enabled)
         self._closed = False
@@ -369,6 +380,17 @@ class MouseAimController:
         self._human_velocity = (0.0, 0.0)
         self._human_overshoot_used = False
         self._human_overshooting = False
+        self._abcurves_stream = None
+        self._abcurves_last_at = None
+        self._abcurves_fallback_logged = False
+        self._abcurves_first_api_started = None
+        self._abcurves_first_api_completed = False
+        self._abcurves_first_origin = None
+        self._abcurves_first_goal = None
+        self._abcurves_first_curve_sign = self._human_rng.choice((-1.0, 1.0))
+        if self._motion_profile == "abcurves":
+            from abcurves_motion import start_warmup
+            start_warmup()
         self._toggle_was_down = False
         self._suppressed_by_exclusive = False
 
@@ -406,13 +428,21 @@ class MouseAimController:
     ) -> None:
         """推送一个目标点（视频像素坐标）。任何线程可调用，非阻塞。"""
         with self._lock:
-            self._target = _TargetSample(
+            now = monotonic()
+            delay = self._human_rng.uniform(0.0, self._target_delay_max_seconds) if state == "api" else 0.0
+            sample = _TargetSample(
                 x=float(x),
                 y=float(y),
                 confidence=float(confidence),
                 state=str(state),
-                pushed_at=monotonic(),
+                pushed_at=now,
+                ready_at=now + delay,
             )
+            if delay:
+                self._pending_target = sample
+            else:
+                self._target = sample
+                self._pending_target = None
 
     def push_screen_target(
         self,
@@ -434,15 +464,23 @@ class MouseAimController:
         """
 
         with self._lock:
-            self._target = _TargetSample(
+            now = monotonic()
+            delay = self._human_rng.uniform(0.0, self._target_delay_max_seconds) if state == "api" and not immediate else 0.0
+            sample = _TargetSample(
                 x=float(screen_x),
                 y=float(screen_y),
                 confidence=float(confidence),
                 state=str(state),
-                pushed_at=monotonic(),
+                pushed_at=now,
                 screen_space=True,
                 immediate=bool(immediate),
+                ready_at=now + delay,
             )
+            if delay:
+                self._pending_target = sample
+            else:
+                self._target = sample
+                self._pending_target = None
 
     def set_region(self, left: int, top: int, right: int, bottom: int) -> None:
         """设置视频画面在屏幕上的矩形区域（屏幕像素坐标）。"""
@@ -471,6 +509,8 @@ class MouseAimController:
             if self._enabled == bool(enabled):
                 return
             self._enabled = bool(enabled)
+            if not enabled:
+                self._pending_target = None
         if not silent:
             print(self.status_text)
 
@@ -502,6 +542,13 @@ class MouseAimController:
             self._enabled = False
         self._thread.join(timeout=1.0)
 
+    def _close_abcurves(self) -> None:
+        stream = self._abcurves_stream
+        self._abcurves_stream = None
+        self._abcurves_last_at = None
+        if stream is not None:
+            stream.close()
+
     def __enter__(self) -> "MouseAimController":
         return self
 
@@ -511,22 +558,28 @@ class MouseAimController:
     # ------------------------------------------------------------------ 内部实现
 
     def _run(self) -> None:
-        while True:
-            with self._lock:
-                closed = self._closed
-            if closed:
-                return
-            try:
-                self._tick()
-            except Exception:
-                pass  # 单次失败不影响后续；绝不因鼠标异常拖垮播放器
-            sleep(self._interval)
+        try:
+            while True:
+                with self._lock:
+                    closed = self._closed
+                if closed:
+                    return
+                try:
+                    self._tick()
+                except Exception:
+                    pass  # 单次失败不影响后续；绝不因鼠标异常拖垮播放器
+                sleep(self._interval)
+        finally:
+            self._close_abcurves()
 
     def _tick(self) -> None:
         self._handle_toggle_key()
         with self._lock:
             if not self._enabled:
                 return
+            if self._pending_target is not None and monotonic() >= self._pending_target.ready_at:
+                self._target = self._pending_target
+                self._pending_target = None
             sample = self._target
             if sample is None:
                 return
@@ -539,6 +592,8 @@ class MouseAimController:
         # at the edge").  The producer (the live pass) pushes on every followed
         # frame, so a gap this long only happens when it stopped following.
         if monotonic() - sample.pushed_at > self._target_stale_seconds:
+            if self._motion_profile == "abcurves":
+                self._close_abcurves()
             if self._motion_profile == "human":
                 self._reset_human_motion()
             return
@@ -554,6 +609,32 @@ class MouseAimController:
             if mapped is None:
                 return  # region 尚未就绪：不动
             screen_x, screen_y = self._clamp_to_screen(*mapped)
+        # Each substantial API retarget starts another curved approach. Small
+        # updates keep the tight anti-swing path and do not restart the arc.
+        if (self._motion_profile == "abcurves" and sample.state == "api"
+                and self._abcurves_first_api_completed
+                and self._abcurves_first_goal is not None):
+            current = self._read_cursor() or self._last_cursor
+            old_x, old_y = self._abcurves_first_goal
+            if (current is not None and hypot(screen_x - old_x, screen_y - old_y) >= self._trajectory_settings["retarget_goal"]
+                    and hypot(screen_x - current[0], screen_y - current[1]) >= self._trajectory_settings["retarget_cursor"]):
+                self._abcurves_first_api_completed = False
+                self._abcurves_first_api_started = None
+                self._abcurves_first_origin = current
+                self._abcurves_first_goal = (screen_x, screen_y)
+                self._abcurves_first_curve_sign = self._human_rng.choice((-1.0, 1.0))
+        # A moving target may never settle, so each approach is bounded to 3s.
+        if self._motion_profile == "abcurves" and sample.state == "api" and not self._abcurves_first_api_completed:
+            now = monotonic()
+            if self._abcurves_first_api_started is None:
+                self._abcurves_first_api_started = now
+            current = self._read_cursor() or self._last_cursor
+            if current is not None and self._abcurves_first_origin is None:
+                self._abcurves_first_origin = current
+                self._abcurves_first_goal = (screen_x, screen_y)
+            if ((current is not None and hypot(screen_x - current[0], screen_y - current[1]) <= max(6.0, self._dead_band_px))
+                    or now - self._abcurves_first_api_started >= 3.0):
+                self._abcurves_first_api_completed = True
         if (
             not sample.immediate
             and self._motion_profile != "human"
@@ -583,7 +664,71 @@ class MouseAimController:
             delta_x = screen_x - previous[0]
             delta_y = screen_y - previous[1]
             distance = (delta_x * delta_x + delta_y * delta_y) ** 0.5
-            if self._motion_profile == "human":
+            if self._motion_profile == "abcurves":
+                try:
+                    if self._abcurves_stream is None:
+                        from abcurves_motion import CursorStream
+                        self._abcurves_stream = CursorStream(previous)
+                        self._abcurves_last_at = monotonic()
+                        self._abcurves_fallback_logged = False
+                        LOG.info("mouse aim: ABCurves stream active")
+                    now = monotonic()
+                    dt = min(0.05, max(self._interval, now - self._abcurves_last_at))
+                    self._abcurves_last_at = now
+                    planned = self._abcurves_stream.advance((screen_x, screen_y), dt)
+                    if planned is None:
+                        return
+                    # Keep the planner's sideways curvature, but never let a
+                    # generated step move away from the current target. A real
+                    # target reversal still reverses this axis immediately.
+                    goal_x, goal_y = screen_x, screen_y
+                    plan_x, plan_y = self._clamp_to_screen(*planned)
+                    to_x, to_y = goal_x - previous[0], goal_y - previous[1]
+                    goal_distance = hypot(to_x, to_y)
+                    if goal_distance > 0.0:
+                        ux, uy = to_x / goal_distance, to_y / goal_distance
+                        dx, dy = plan_x - previous[0], plan_y - previous[1]
+                        forward = max(0.0, min(goal_distance, dx * ux + dy * uy))
+                        initial_approach = (sample.state.startswith("auto-lie-entry-")
+                                            or (sample.state == "api" and not self._abcurves_first_api_completed))
+                        lateral_limit = self._trajectory_settings["entry_lateral" if initial_approach else "tracking_lateral"]
+                        lateral = -dx * uy + dy * ux
+                        if (sample.state == "api" and not self._abcurves_first_api_completed
+                                and self._abcurves_first_origin is not None
+                                and self._abcurves_first_goal is not None):
+                            ox, oy = self._abcurves_first_origin
+                            gx, gy = self._abcurves_first_goal
+                            base_x, base_y = gx - ox, gy - oy
+                            base_length = hypot(base_x, base_y)
+                            if base_length > 12.0 and hypot(goal_x - gx, goal_y - gy) < 80.0:
+                                bx, by = base_x / base_length, base_y / base_length
+                                along = (previous[0] - ox) * bx + (previous[1] - oy) * by
+                                progress = max(0.0, min(1.0, along / base_length))
+                                offset = -(previous[0] - ox) * by + (previous[1] - oy) * bx
+                                desired = self._abcurves_first_curve_sign * min(self._trajectory_settings["curve_cap"], base_length * self._trajectory_settings["curve_ratio"]) * sin(progress * 3.141592653589793)
+                                # Guide the initial approach into a gentle arc;
+                                # the ABCurves planner still supplies forward speed.
+                                lateral += (desired - offset) * 0.18
+                        lateral = max(-lateral_limit, min(lateral_limit, lateral))
+                        screen_x = previous[0] + forward * ux - lateral * uy
+                        screen_y = previous[1] + forward * uy + lateral * ux
+                        # The planner assumes its own output was executed. If
+                        # guarding or clipping created substantial divergence,
+                        # reset from the executed cursor so it can track again.
+                        if hypot(plan_x - screen_x, plan_y - screen_y) > 12.0:
+                            self._abcurves_stream.reanchor((screen_x, screen_y))
+                    else:
+                        screen_x, screen_y = previous
+                    max_step = self._max_step_px
+                    delta_x, delta_y = screen_x - previous[0], screen_y - previous[1]
+                    distance = (delta_x * delta_x + delta_y * delta_y) ** 0.5
+                except Exception as exc:
+                    self._close_abcurves()
+                    if not self._abcurves_fallback_logged:
+                        LOG.warning("mouse aim: ABCurves unavailable; using linear fallback: %s", exc)
+                        self._abcurves_fallback_logged = True
+                    max_step = self._max_step_px
+            elif self._motion_profile == "human":
                 next_point = self._next_human_point(
                     previous, (screen_x, screen_y), monotonic()
                 )
@@ -621,6 +766,13 @@ class MouseAimController:
         if self._move_cursor(screen_x, screen_y):
             with self._lock:
                 self._last_cursor = (screen_x, screen_y)
+            if self._on_cursor_moved is not None:
+                try:
+                    actual = self._read_cursor()
+                    if actual is not None:
+                        self._on_cursor_moved(actual[0], actual[1], monotonic())
+                except Exception:
+                    LOG.debug("mouse aim: cursor trace callback failed", exc_info=True)
 
     def _reset_human_motion(self) -> None:
         """Forget a completed/stale human path without affecting other profiles."""
