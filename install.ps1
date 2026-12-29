@@ -1,13 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    HoneyChat 一键安装脚本（由 安装.bat 调用，用户无需手动运行）。
+    TwistedGravity 一键安装脚本（由 安装.bat 调用，用户无需手动运行）。
 
 .DESCRIPTION
     在一台全新的 Windows 电脑上自动完成环境搭建：
-      1. 查找本机已有的 Python 3.10-3.12（优先 3.10），
-         找不到时自动下载并安装 Python 3.10（先尝试 winget，失败则从
-         python.org 静默安装）。
-      2. 创建本地虚拟环境 .venv。
+      1. 查找或安装 Python 3.11。
+      2. 创建本地虚拟环境 .venv311，保留旧环境。
       3. 安装基础依赖库（优先阿里云镜像，失败自动回退官方 PyPI）。
       4. 暂不安装 YOLO 怪物检测依赖（模型重新训练后可按 README 恢复）。
       5. 生成启动器（start_assistant.bat / 启动助手.bat）。
@@ -31,20 +29,22 @@ $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
-$venvName = ".venv"
+$venvName = ".venv311"
 
 Write-Host ""
 Write-Host "============================================" -ForegroundColor Cyan
-Write-Host "  HoneyChat 安装程序" -ForegroundColor Cyan
+Write-Host "  TwistedGravity 安装程序" -ForegroundColor Cyan
 Write-Host "============================================" -ForegroundColor Cyan
 Write-Host ""
 
 function Find-Python {
     <#
-    返回可用的 Python 3.10-3.12 解释器路径；找不到返回 $null。
+    返回可用的 Python 3.11 解释器路径；找不到返回 $null。
     #>
     if ($Python) {
         if (-not (Test-Path $Python)) { throw "未找到 Python: $Python" }
+        & $Python -c "import sys; assert sys.version_info[:2] == (3, 11)"
+        if ($LASTEXITCODE -ne 0) { throw "必须使用 Python 3.11" }
         return (Resolve-Path $Python).Path
     }
     # 1) py 启动器（用户级安装的 Python 3.10-3.12；优先 3.10）。
@@ -53,7 +53,7 @@ function Find-Python {
     #    失败就尝试下一个候选。
     $py = Get-Command py -ErrorAction SilentlyContinue
     if ($py) {
-        foreach ($ver in "3.10", "3.11", "3.12") {
+        foreach ($ver in "3.11") {
             try {
                 $exe = (& py -$ver -c "import sys;print(sys.executable)" 2>$null)
                 if ($exe -and (Test-Path $exe)) { return $exe }
@@ -67,23 +67,24 @@ function Find-Python {
     if ($pythonCmd -and $pythonCmd.Source -notmatch "WindowsApps") {
         try {
             $ver = (& $pythonCmd.Source -c "import sys;print('{0}.{1}'.format(*sys.version_info[:2]))" 2>$null)
-            if ($ver -match "^(3\.(10|11|12))$") { return $pythonCmd.Source }
+            if ($ver -eq "3.11") { return $pythonCmd.Source }
         } catch {
             # 该 python 无法运行或版本不符，继续。
         }
     }
     # 3) 常见安装位置（优先 3.10）。
     $candidates = @(
-        "$env:LOCALAPPDATA\Programs\Python",
-        "$env:ProgramFiles\Python310", "$env:ProgramFiles\Python311",
-        "$env:ProgramFiles\Python312",
-        "C:\Python310", "C:\Python311", "C:\Python312"
+        "$env:LOCALAPPDATA\Programs\Python\Python311",
+        "$env:ProgramFiles\Python311", "C:\Python311"
     )
     foreach ($dir in $candidates) {
         if (Test-Path $dir) {
             $found = Get-ChildItem $dir -Filter "python.exe" -Recurse -ErrorAction SilentlyContinue |
                 Select-Object -First 1
-            if ($found) { return $found.FullName }
+            if ($found) {
+                & $found.FullName -c "import sys; assert sys.version_info[:2] == (3, 11)"
+                if ($LASTEXITCODE -eq 0) { return $found.FullName }
+            }
         }
     }
     return $null
@@ -91,14 +92,14 @@ function Find-Python {
 
 function Install-Python {
     <#
-    为当前用户安装 Python 3.10（固定用 3.10，不用最新版）。优先直接运行
+    为当前用户安装 Python 3.11。优先直接运行
     python.org 官方静默安装程序；失败时再回退到 winget。返回 python.exe 路径。
     安装.bat 已在最开始取得管理员权限，所以此处不会再次弹出 UAC 或安装向导。
     #>
-    $url = "https://www.python.org/ftp/python/3.10.11/python-3.10.11-amd64.exe"
-    $installer = Join-Path $env:TEMP "python-3.10.11-amd64.exe"
+    $url = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe"
+    $installer = Join-Path $env:TEMP "python-3.11.9-amd64.exe"
     try {
-        Write-Host "未找到 Python - 正在后台下载并安装 Python 3.10..." -ForegroundColor Yellow
+        Write-Host "未找到 Python - 正在后台下载并安装 Python 3.11..." -ForegroundColor Yellow
         Invoke-WebRequest -Uri $url -OutFile $installer
         $quietArgs = "/quiet InstallAllUsers=0 PrependPath=0 Include_test=0 " +
             "Include_pip=1 Include_tcltk=1 Include_launcher=1 AssociateFiles=0 " +
@@ -108,7 +109,7 @@ function Install-Python {
         if ($process.ExitCode -ne 0) {
             throw "Python 安装程序退出码为 $($process.ExitCode)"
         }
-        $exe = "$env:LOCALAPPDATA\Programs\Python\Python310\python.exe"
+        $exe = "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe"
         if (Test-Path $exe) { return $exe }
         throw "Python 安装结束后找不到 python.exe"
     } catch {
@@ -119,17 +120,17 @@ function Install-Python {
 
     $winget = Get-Command winget -ErrorAction SilentlyContinue
     if ($winget) {
-        Write-Host "正在通过 winget 后台重试 Python 3.10..." -ForegroundColor Yellow
-        & winget install --id Python.Python.3.10 -e --silent --disable-interactivity `
+        Write-Host "正在通过 winget 后台重试 Python 3.11..." -ForegroundColor Yellow
+        & winget install --id Python.Python.3.11 -e --silent --disable-interactivity `
             --accept-package-agreements --accept-source-agreements
         if ($LASTEXITCODE -eq 0) {
-            $exe = "$env:LOCALAPPDATA\Programs\Python\Python310\python.exe"
+            $exe = "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe"
             if (Test-Path $exe) { return $exe }
             $exe = Find-Python
             if ($exe) { return $exe }
         }
     }
-    throw "无法自动安装 Python 3.10；请检查网络后重新双击安装.bat"
+    throw "无法自动安装 Python 3.11；请检查网络后重新双击安装.bat"
 }
 
 # ---- 1. Python -------------------------------------------------------------
@@ -147,6 +148,8 @@ if (-not (Test-Path $venvPy)) {
     & $python -m venv $venvPath
     if ($LASTEXITCODE -ne 0) { throw "虚拟环境创建失败" }
 }
+& $venvPy -c "import sys; assert sys.version_info[:2] == (3, 11)"
+if ($LASTEXITCODE -ne 0) { throw ".venv311 不是 Python 3.11 环境，请检查该目录。" }
 Write-Host "虚拟环境已就绪。"
 
 
@@ -259,9 +262,9 @@ Set files = CreateObject("Scripting.FileSystemObject")
 root = files.GetParentFolderName(WScript.ScriptFullName)
 pythonwPath = root & "\__VENV_DIR__\Scripts\pythonw.exe"
 ' Launch through a renamed interpreter so the running process is
-' "HoneyChat.exe" (and the game sees that name) instead of "pythonw.exe".
+' "TwistedGravity.exe" (and the game sees that name) instead of "pythonw.exe".
 ' The copy is created on first use and self-heals after an overlay update.
-exePath = root & "\__VENV_DIR__\Scripts\HoneyChat.exe"
+exePath = root & "\__VENV_DIR__\Scripts\TwistedGravity.exe"
 On Error Resume Next
 If Not files.FileExists(exePath) Then files.CopyFile pythonwPath, exePath, True
 If Not files.FileExists(exePath) Then exePath = pythonwPath
@@ -286,7 +289,7 @@ On Error Resume Next
 shellApp.ShellExecute exePath, arguments, root, "runas", 0
 If Err.Number <> 0 Then
     WriteStatus "Windows could not start the assistant: " & Err.Description
-    MsgBox "HoneyChat could not start. Open assistant-launch-status.log in this folder.", 16, "HoneyChat"
+    MsgBox "TwistedGravity could not start. Open assistant-launch-status.log in this folder.", 16, "TwistedGravity"
 End If
 On Error GoTo 0
 

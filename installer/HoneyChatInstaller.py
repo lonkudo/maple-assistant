@@ -1,4 +1,4 @@
-"""Standalone HoneyChat installer and updater.
+"""Standalone TwistedGravity installer and updater.
 
 The release archive is published to a netdisk share; this window downloads that
 one archive and unpacks the whole of it into the selected folder, keeping the
@@ -82,12 +82,16 @@ except Exception:  # pragma: no cover - reported when a download is attempted
     parse_release = None  # type: ignore[assignment]
 
 
-POINTER_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "HoneyChatInstaller"
+POINTER_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "TwistedGravityInstaller"
 POINTER_FILE = POINTER_DIR / "last-install.json"
+LEGACY_POINTER_FILE = (
+    Path(os.environ.get("LOCALAPPDATA") or Path.home())
+    / "HoneyChatInstaller" / "last-install.json"
+)
 CONFIG_DIRECTORY = "助手配置"
 # A protected package carries this executable and its own Python runtime, so it
 # needs neither a .venv nor 安装.bat.
-PROTECTED_EXECUTABLE = "HoneyChat.exe"
+PROTECTED_EXECUTABLE = "TwistedGravity.exe"
 MAX_DOWNLOAD_WORKERS = 8
 # Share links the operator can drop beside the installer, so a manual install
 # works even when the activation server cannot be reached:
@@ -95,7 +99,7 @@ MAX_DOWNLOAD_WORKERS = 8
 # by the activation server (see ``_activate``).
 MIRRORS_FILE = "installer_mirrors.json"
 # Folder created on the Desktop for a first install.
-DEFAULT_FOLDER_NAME = "HoneyChat"
+DEFAULT_FOLDER_NAME = "TwistedGravity"
 # The bar is the download and nothing else: it fills from real socket bytes, and
 # the phases after it (extraction, verification, the move) report their real
 # counts in the status text without moving it.  A bar that slid on during
@@ -184,7 +188,7 @@ def _desktop_directory() -> Path:
     ``Path.home() / "Desktop"`` is wrong often enough to matter: OneDrive
     redirects the folder to ``.../OneDrive/Desktop`` and a localized Windows
     names it 桌面.  Returning the profile root when both lookups failed used to
-    install the whole app into ``C:\\Users\\<user>\\HoneyChat``.
+    install the whole app into ``C:\\Users\\<user>\\TwistedGravity``.
     """
 
     for candidate in _desktop_candidates():
@@ -222,13 +226,17 @@ def _configure_logging() -> Path:
 
 
 def _pointer_root() -> Path | None:
-    try:
-        payload = json.loads(POINTER_FILE.read_text(encoding="utf-8"))
-        root = Path(str(payload.get("install_root", ""))).resolve()
-        if (root / PROTECTED_EXECUTABLE).is_file() or (root / "VERSION").is_file():
-            return root
-    except (OSError, ValueError, TypeError, json.JSONDecodeError):
-        pass
+    # A prior HoneyChat installer saved the same document in its old LocalAppData
+    # directory.  Read it once as a fallback, then future installs save the new
+    # TwistedGravity pointer without making the user select the folder again.
+    for candidate in (POINTER_FILE, LEGACY_POINTER_FILE):
+        try:
+            payload = json.loads(candidate.read_text(encoding="utf-8"))
+            root = Path(str(payload.get("install_root", ""))).resolve()
+            if (root / PROTECTED_EXECUTABLE).is_file() or (root / "VERSION").is_file():
+                return root
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            continue
     return None
 
 
@@ -1345,7 +1353,7 @@ def _lens_outline(
 
 
 def _version_from_name(name: str) -> str:
-    """``HoneyChat-release-1.2.284.zip`` -> ``1.2.284``."""
+    """``TwistedGravity-release-1.2.284.zip`` -> ``1.2.284``."""
 
     import re
 
@@ -1358,7 +1366,7 @@ def _version_from_name(name: str) -> str:
 # ``.venv\Scripts\pythonw.exe``), which is why the image PATH is the filter, not
 # the process name alone.
 _ASSISTANT_IMAGE_NAMES = frozenset({
-    "honeychat.exe", "mooneclipse.exe", "todohelper.exe", "mapleassistant.exe",
+    "twistedgravity.exe", "honeychat.exe", "mooneclipse.exe", "todohelper.exe", "mapleassistant.exe",
     "pythonw.exe", "python.exe",
 })
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -1542,7 +1550,7 @@ def _stop_running_instances(
         )
         raise RuntimeError(
             f"助手仍在运行，无法安装：{names}。" + "\n"
-            "请先关闭助手（右下角托盘/任务管理器结束 HoneyChat），再重新安装；"
+            "请先关闭助手（右下角托盘/任务管理器结束 TwistedGravity），再重新安装；"
             "若助手以管理员身份运行，安装程序也需要以管理员身份运行。"
         )
     logging.info(
@@ -1636,7 +1644,7 @@ def _fetch_package(
     # file handles to be released before the first byte is written.
     _stop_running_instances(target_root, on_stage=stage)
     stage("正在解压安装包…")
-    _extract_bundle(
+    _extract_bundle_transactionally(
         archive, target_root,
         on_entry=lambda done, total, done_bytes, total_bytes: files(
             "解压", done, total, done_bytes, total_bytes,
@@ -1724,6 +1732,59 @@ def _extract_bundle(
                 on_entry(index, len(members), done_bytes, total_bytes)
 
 
+def _extract_bundle_transactionally(
+    archive: Path, target_root: Path, on_entry: Any = None,
+    preserve: tuple[str, ...] = (CONFIG_DIRECTORY,),
+) -> None:
+    """Extract with a file-level rollback if the live folder rejects a write.
+
+    The installer stops the old assistant before arriving here, but antivirus
+    or a delayed file-handle release can still reject one member. Saving every
+    replaced file first prevents one failure from leaving a mixed old/new tree
+    that flash-closes on the next start.
+    """
+
+    root = target_root.resolve()
+    backup_root = Path(tempfile.mkdtemp(prefix="honeychat-install-backup-"))
+    replaced: list[tuple[Path, Path]] = []
+    created: list[Path] = []
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            for info in bundle.infolist():
+                if info.is_dir():
+                    continue
+                relative = _safe_path(info.filename)
+                if preserve and relative.parts and relative.parts[0] in preserve:
+                    continue
+                destination = (root / relative).resolve()
+                if root not in destination.parents:
+                    raise RuntimeError(f"安装包内容无效：{info.filename}")
+                if destination.is_file():
+                    saved = backup_root / relative
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(destination, saved)
+                    replaced.append((destination, saved))
+                elif not destination.exists():
+                    created.append(destination)
+        _extract_bundle(archive, root, on_entry=on_entry, preserve=preserve)
+    except Exception:
+        logging.exception("installer: extraction failed; restoring previous files")
+        for destination in reversed(created):
+            try:
+                destination.unlink(missing_ok=True)
+            except OSError:
+                logging.warning("installer: rollback could not remove %s", destination)
+        for destination, saved in reversed(replaced):
+            try:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(saved, destination)
+            except OSError:
+                logging.warning("installer: rollback could not restore %s", destination)
+        raise
+    finally:
+        shutil.rmtree(backup_root, ignore_errors=True)
+
+
 
 def _installed_version(root: Path) -> str:
     """The version of the copy in ``root``, from the app's own VERSION file.
@@ -1752,7 +1813,7 @@ def _start_first_install_setup(app_root: Path) -> bool:
 
     if (app_root / PROTECTED_EXECUTABLE).is_file():
         return False
-    if (app_root / ".venv" / "Scripts" / "pythonw.exe").is_file():
+    if (app_root / ".venv311" / "Scripts" / "pythonw.exe").is_file():
         return False
     setup = app_root / "安装.bat"
     if not setup.is_file():
@@ -1768,7 +1829,7 @@ def _start_first_install_setup(app_root: Path) -> bool:
 class InstallerWindow:
     def __init__(self) -> None:
         self.root = tk.Tk()
-        self.root.title("HoneyChat 安装与更新")
+        self.root.title("TwistedGravity 安装与更新")
         self.root.resizable(False, False)
         self.events: queue.Queue[tuple[str, Any]] = queue.Queue()
         self.running = False
@@ -1808,12 +1869,12 @@ class InstallerWindow:
         self._stage_text = "准备就绪"
         self._phase_started: float | None = None
         # An existing install stays where it is; a first install defaults to
-        # Desktop\HoneyChat.
+        # Desktop\TwistedGravity.
         default_root = _pointer_root() or (_desktop_directory() / DEFAULT_FOLDER_NAME)
 
         outer = ttk.Frame(self.root, padding=18)
         outer.grid(sticky="nsew")
-        ttk.Label(outer, text="HoneyChat", font=("Microsoft YaHei UI", 18, "bold")).grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(outer, text="TwistedGravity", font=("Microsoft YaHei UI", 18, "bold")).grid(row=0, column=0, columnspan=3, sticky="w")
         ttk.Label(outer, text="安装位置").grid(row=2, column=0, sticky="w", pady=(16, 0))
         self.install_root = tk.StringVar(value=str(default_root))
         ttk.Entry(outer, textvariable=self.install_root, width=42).grid(row=2, column=1, sticky="ew", padx=(8, 6), pady=(16, 0))
@@ -1914,7 +1975,7 @@ class InstallerWindow:
         return answer["code"]
 
     def _choose_root(self) -> None:
-        chosen = filedialog.askdirectory(parent=self.root, title="选择 HoneyChat 安装位置", initialdir=self.install_root.get() or str(Path.home()))
+        chosen = filedialog.askdirectory(parent=self.root, title="选择 TwistedGravity 安装位置", initialdir=self.install_root.get() or str(Path.home()))
         if chosen:
             self.install_root.set(chosen)
 
@@ -2224,7 +2285,7 @@ class InstallerWindow:
                     "服务器没有提供该版本的下载地址；"
                     "请稍后重试，或在 installer_mirrors.json 中手动配置。"
                 )
-            archive_name = f"HoneyChat-{entry.version}.zip"
+            archive_name = f"TwistedGravity-{entry.version}.zip"
             if mode == "download":
                 self.events.put(("plan", (1, 1)))
                 archive = download_package(

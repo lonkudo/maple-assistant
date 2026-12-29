@@ -3,11 +3,11 @@ Option Explicit
 Dim shellApp, files, root, pythonwPath, exePath, assistantPath, arguments, item, statusPath
 Set files = CreateObject("Scripting.FileSystemObject")
 root = files.GetParentFolderName(WScript.ScriptFullName)
-pythonwPath = root & "\.venv\Scripts\pythonw.exe"
+pythonwPath = root & "\.venv311\Scripts\pythonw.exe"
 ' Launch through a renamed interpreter so the running process is
-' "HoneyChat.exe" (and the game sees that name) instead of "pythonw.exe".
+' "TwistedGravity.exe" (and the game sees that name) instead of "pythonw.exe".
 ' The copy is created on first use and self-heals after an overlay update.
-exePath = root & "\.venv\Scripts\HoneyChat.exe"
+exePath = root & "\.venv311\Scripts\TwistedGravity.exe"
 On Error Resume Next
 If Not files.FileExists(exePath) Then files.CopyFile pythonwPath, exePath, True
 If Not files.FileExists(exePath) Then exePath = pythonwPath
@@ -23,6 +23,11 @@ For Each item In WScript.Arguments
 Next
 
 Set shellApp = CreateObject("Shell.Application")
+If Not files.FileExists(pythonwPath) Then
+    MsgBox "Python 3.11 setup is required. Setup will start; launch the assistant again after it completes.", 64, "TwistedGravity"
+    shellApp.ShellExecute "powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File " & QuoteArgument(root & "\install.ps1"), root, "runas", 1
+    WScript.Quit
+End If
 ' Use the same integrity level as an elevated game. Without this, Windows
 ' will not deliver global low-level keyboard hooks for Ctrl hotkeys from the
 ' game window. Error handling below makes a declined/blocked UAC request
@@ -32,7 +37,7 @@ On Error Resume Next
 shellApp.ShellExecute exePath, arguments, root, "runas", 0
 If Err.Number <> 0 Then
     WriteStatus "Windows could not start the assistant: " & Err.Description
-    MsgBox "HoneyChat could not start. Open assistant-launch-status.log in this folder.", 16, "HoneyChat"
+    MsgBox "TwistedGravity could not start. Open assistant-launch-status.log in this folder.", 16, "TwistedGravity"
 End If
 On Error GoTo 0
 

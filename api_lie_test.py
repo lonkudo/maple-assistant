@@ -727,6 +727,31 @@ class ApiLieTestWorker(threading.Thread):
                 else now + self.await_seconds
             )
             remaining_settle = settle_deadline - now
+            if self.outcome_controlled:
+                # The first-stage detector already confirmed the grey square.
+                # Two absent samples guard against a single missed capture.
+                from lie_detector_worker import detect_lie_square
+                from PIL import Image
+                fallback = max(now, (self._feed_start_deadline or now) - self.await_seconds + 6.0)
+                missing = 0
+                LOG.info("auto-lie: first window confirmed; watching for disappearance")
+                while time.monotonic() < fallback:
+                    if self._stop_request.is_set() or self.stop_event.is_set() or self._requested_terminal_outcome:
+                        return
+                    current, _rect = self._capture()
+                    if current is not None:
+                        found = detect_lie_square(Image.fromarray(cv2.cvtColor(current, cv2.COLOR_BGR2RGB)))
+                        missing = 0 if found else missing + 1
+                        if missing >= 2:
+                            LOG.info("auto-lie: first window disappeared; waiting 0.5s")
+                            if not self._sleep_or_stop(0.5):
+                                return
+                            break
+                    if not self._sleep_or_stop(0.2):
+                        return
+                else:
+                    LOG.warning("auto-lie: first-window disappearance not confirmed; 6s fallback")
+                remaining_settle = 0.0
             await_ticks = max(0, int(round(max(0.0, remaining_settle) * self.fps)))
             if self.outcome_controlled:
                 if remaining_settle > 0:
@@ -837,6 +862,7 @@ class ApiLieTestWorker(threading.Thread):
                         if path is not None:
                             self._report("capture", str(path))
             tick = 0
+            local_recovery_used = False
             while self.outcome_controlled or tick < feed_frames:
                 tick += 1
                 if self._stop_request.is_set() or self.stop_event.is_set():
@@ -901,9 +927,56 @@ class ApiLieTestWorker(threading.Thread):
                         self.stats.failures += 1
                         self._report("frame", f"{next_frame_id}: 超过协议上限（{reason}）")
                         continue
-                if not burst.submit(client, frame_id=next_frame_id, jpeg=frame.jpeg,
-                                    frame_interval_sec=interval,
-                                    context=(frame, image, rect)):
+                try:
+                    submitted = burst.submit(client, frame_id=next_frame_id, jpeg=frame.jpeg,
+                                             frame_interval_sec=interval,
+                                             context=(frame, image, rect))
+                except ConnectionError as exc:
+                    # Only the local HTTP backend supports this recovery. A failed
+                    # POST may have reached the server, so retry with a fresh
+                    # capture instead of replaying the possibly processed image.
+                    if not (self.outcome_controlled and self._backend_opener
+                            and not getattr(client, "protocol_caps", True)
+                            and not local_recovery_used):
+                        raise
+                    local_recovery_used = True
+                    LOG.warning("local live takeover: frame request failed; retrying same session once: %s", exc)
+                    self._report("reconnect", "本地测谎连接中断，正在重试当前会话")
+                    if self._stop_request.is_set() or self.stop_event.is_set() or self._requested_terminal_outcome:
+                        break
+                    retry_image, retry_rect = self._capture()
+                    if retry_image is None:
+                        raise ConnectionError("local live recovery: capture unavailable") from exc
+                    retry_frame = build_frame(retry_image, box, frame_id=next_frame_id,
+                                              interval_sec=interval, window_rect=retry_rect,
+                                              quality=JPEG_QUALITY)
+                    try:
+                        submitted = burst.submit(client, frame_id=next_frame_id, jpeg=retry_frame.jpeg,
+                                                 frame_interval_sec=interval,
+                                                 context=(retry_frame, retry_image, retry_rect))
+                        LOG.info("local live takeover: same session recovered")
+                    except ConnectionError:
+                        if self._stop_request.is_set() or self.stop_event.is_set() or self._requested_terminal_outcome:
+                            break
+                        LOG.warning("local live takeover: same-session retry failed; rebuilding session")
+                        self._report("reconnect", "当前会话重试失败，正在重建本地测谎会话")
+                        client.close()
+                        client = None
+                        try:
+                            client, note, mimic = self._open_backend(log)
+                        except Exception as rebuild_exc:
+                            raise ConnectionError(f"local session rebuild failed: {rebuild_exc}") from rebuild_exc
+                        if self._stop_request.is_set() or self.stop_event.is_set() or self._requested_terminal_outcome:
+                            break
+                        burst.discard()
+                        burst = Rtf1BurstSession(self.fps)
+                        next_frame_id = 1
+                        backpressure_since = None
+                        next_at = time.perf_counter()
+                        LOG.info("local live takeover: new session ready; resuming with next live frame")
+                        self._report("reconnect", "本地测谎会话已重建")
+                        continue
+                if not submitted:
                     # This should only be possible if the negotiated window
                     # changed between the capacity check and send.  Keep the
                     # frame ID intact and let the next tick drain it.

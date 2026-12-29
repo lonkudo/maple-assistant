@@ -18,13 +18,13 @@ def package_format(root: Path) -> str:
     """Return the update format that can safely replace this installation.
 
     ``MoonEclipse.exe`` stays in the list on purpose: an installation made before
-    the HoneyChat rename must still be classified as a frozen package, or its
+    the TwistedGravity rename must still be classified as a frozen package, or its
     updater would try to replace a protected build with a source tree.
     """
 
     root = Path(root)
     if any((root / name).is_file() for name in (
-        "HoneyChat.exe", "MoonEclipse.exe", "TodoHelper.exe", "MapleAssistant.exe",
+        "TwistedGravity.exe", "HoneyChat.exe", "MoonEclipse.exe", "TodoHelper.exe", "MapleAssistant.exe",
     )):
         return "frozen"
     return "source"

@@ -101,6 +101,8 @@ def ensure_aim_path() -> None:
         sys.path.insert(0, str(tracker))
 
 DEFAULT_FPS = 5.0
+# Temporary experiment: probe local service once per second during video tests.
+LOCAL_HEALTH_PROBE_EXPERIMENT = False
 DEFAULT_SECONDS = 30.0
 # AWAIT_SECOND_WINDOW: after the lie popup is triggered the *real* lie window (the second window)
 # needs a moment before its content is on screen.  Frames sent before that carry the previous
@@ -108,7 +110,7 @@ DEFAULT_SECONDS = 30.0
 # service answered abandon_frame_hold for every one of them; its real content only appeared ~3.2 s
 # in), so feeding starts only after this wait - and the session is opened only then, because
 # 2.7.0 §4.1 kicks a session that stays 10 s without a valid frame.
-AWAIT_SECOND_WINDOW_SEC = 2.0
+AWAIT_SECOND_WINDOW_SEC = 3.0
 # The service's own limit (measured handshake_ack: idle_no_frame_sec = 10); we stay a step under it.
 IDLE_NO_FRAME_SEC = 10.0
 IDLE_SAFE_SECONDS = IDLE_NO_FRAME_SEC - 2.0
@@ -300,6 +302,7 @@ class VideoDrillWorker(threading.Thread):
         log_folder: Optional[Path] = None,
         window_title: str = "",
         backend_opener: Optional[Callable[[Any], tuple[Any, str, Any]]] = None,
+        local_health_experiment: bool = False,
     ) -> None:
         super().__init__(name="api-lie-video", daemon=True)
         self.video = Path(video)
@@ -325,6 +328,7 @@ class VideoDrillWorker(threading.Thread):
         # ``open_backend`` session, so the drill body is backend-agnostic; None
         # keeps the cloud WebSocket path.
         self.backend_opener = backend_opener
+        self.local_health_experiment = bool(local_health_experiment)
 
         self.stats: dict[str, Any] = {}
         self.log: Optional[RunLog] = None
@@ -517,6 +521,8 @@ class VideoDrillWorker(threading.Thread):
                 return
             self._running = True
         self._stop_request.clear()
+        health_stop = threading.Event()
+        health_thread = None
         # Unicode-safe: cv2.VideoCapture cannot open a Chinese install path.
         capture = SafeVideoCapture(self.video)
         client = None
@@ -581,6 +587,19 @@ class VideoDrillWorker(threading.Thread):
                 no_frames_before_await=True,
             )
             self._report("backend", note)
+            if self.local_health_experiment and LOCAL_HEALTH_PROBE_EXPERIMENT:
+                def probe_health() -> None:
+                    from local_lie_backend import probe_local_lie_service
+                    LOG.info("local video health experiment started: 1 probe/second")
+                    while not health_stop.is_set():
+                        started_at = time.monotonic()
+                        ok, detail = probe_local_lie_service(timeout=0.8)
+                        LOG.info("local video health experiment: ok=%s elapsed=%.3fs %s",
+                                 ok, time.monotonic() - started_at, detail)
+                        health_stop.wait(max(0.0, 1.0 - (time.monotonic() - started_at)))
+                    LOG.info("local video health experiment stopped")
+                health_thread = threading.Thread(target=probe_health, name="local-video-health-experiment", daemon=True)
+                health_thread.start()
             if self.aim_enabled:
                 self._cursor_origin = self._cursor()
             self._start_aim()
@@ -610,6 +629,11 @@ class VideoDrillWorker(threading.Thread):
             rounds = 1
             reconnects = 0
             ended_reason = "run finished"
+            first_window_seen = False
+            first_window_streak = 0
+            missing_streak = 0
+            disappear_at = None
+            feed_started = False
             for tick in range(1, total_ticks + 1):
                 if self._stop_request.is_set() or self.stop_event.is_set():
                     ended_reason = "stopped by the operator"
@@ -670,14 +694,31 @@ class VideoDrillWorker(threading.Thread):
                         roi_box, roi_source = candidate_box, candidate_source
                         if candidate_source == "red-border":
                             self._report("roi", f"已锁定红色测谎区域 ROI={roi_box}")
-                if tick <= await_ticks:
-                    # AWAIT_SECOND_WINDOW: the second window is still coming up, so nothing is built
-                    # and nothing is billed yet - but the session is already open and waiting, so
-                    # feeding starts the instant the window is there.
-                    left = max(0.0, self.await_seconds - (tick - 1) * interval)
-                    hud = f"已连接 · 等待第二个窗口 {left:.1f}s（暂不上传）"
-                    self._show(client_bgr, hud)
-                    continue
+                if not feed_started:
+                    from lie_detector_worker import detect_lie_square
+                    from PIL import Image
+                    found = detect_lie_square(Image.fromarray(cv2.cvtColor(client_bgr, cv2.COLOR_BGR2RGB)))
+                    first_window_streak = first_window_streak + 1 if found else 0
+                    if first_window_streak >= 3 and not first_window_seen:
+                        first_window_seen = True
+                        self._report("first-window", "已检测到第一个窗口，等待消失")
+                        log.connection("first window detected", tick=tick)
+                    if first_window_seen:
+                        missing_streak = 0 if found else missing_streak + 1
+                        if missing_streak >= 2 and disappear_at is None:
+                            disappear_at = time.perf_counter()
+                            self._report("first-window", "第一个窗口已消失，等待 0.5 秒")
+                            log.connection("first window disappeared", tick=tick)
+                    elapsed = time.perf_counter() - started
+                    if (disappear_at is not None and time.perf_counter() - disappear_at >= 0.5) or elapsed >= 6.0:
+                        feed_started = True
+                        if disappear_at is None:
+                            log.connection("first window fallback", seconds=6.0)
+                            self._report("first-window", "未确认窗口消失，6 秒后继续")
+                    else:
+                        hud = "已检测第一个窗口 · 等待消失" if first_window_seen else "正在检测第一个窗口"
+                        self._show(client_bgr, hud)
+                        continue
                 if client is None:
                     # a reconnect that could not be rebuilt left us without a session: open one now
                     try:
@@ -691,8 +732,8 @@ class VideoDrillWorker(threading.Thread):
                     if self.aim_enabled and self._cursor_origin is None:
                         self._cursor_origin = self._cursor()
                     self._start_aim()
-                frame_id = tick - await_ticks
-                if frame_id == 1:
+                frame_id = round_frame_id + 1
+                if round_frame_id == 0:
                     log.connection("feeding starts", after_await_seconds=self.await_seconds,
                                    at_tick=tick, feed_ticks=feed_ticks,
                                    since_start=round(time.perf_counter() - started, 2))
@@ -930,6 +971,9 @@ class VideoDrillWorker(threading.Thread):
                 pass
             self._report("failed", f"{type(exc).__name__}: {exc}")
         finally:
+            health_stop.set()
+            if health_thread is not None:
+                health_thread.join(timeout=1.0)
             if self.restore_cursor and self._cursor_origin is not None and self._aim is not None:
                 try:
                     self._aim.set_region(0, 0, 4000, 4000)

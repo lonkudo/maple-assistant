@@ -16,7 +16,7 @@ Two layers close that:
   process command line belongs to this installation, which is what an earlier
   build or a half-finished update helper leaves behind.
 
-``HONEYCHAT_KEEP_CONSOLE=1`` disables both, and the diagnostic launchers set it:
+``TWISTEDGRAVITY_KEEP_CONSOLE=1`` disables both, and the diagnostic launchers set it:
 ``诊断启动.bat`` exists to keep a window open long enough to read a startup error.
 """
 
@@ -31,7 +31,7 @@ from typing import Optional
 
 LOG = logging.getLogger(__name__)
 
-KEEP_CONSOLE_ENV = "HONEYCHAT_KEEP_CONSOLE"
+KEEP_CONSOLE_ENV = "TWISTEDGRAVITY_KEEP_CONSOLE"
 # The pre-rename name keeps working: a launcher or shortcut made for the old
 # product name must still be able to keep its diagnostic console visible.
 LEGACY_KEEP_CONSOLE_ENV = "MOONECLIPSE_KEEP_CONSOLE"
@@ -42,7 +42,7 @@ _CONSOLE_CLASSES = ("consolewindowclass", "pseudoconsolewindow")
 def keep_console_requested() -> bool:
     """Whether the launcher asked for its console window to stay visible."""
 
-    for name in (KEEP_CONSOLE_ENV, LEGACY_KEEP_CONSOLE_ENV):
+    for name in (KEEP_CONSOLE_ENV, "HONEYCHAT_KEEP_CONSOLE", LEGACY_KEEP_CONSOLE_ENV):
         if str(os.environ.get(name, "")).strip() not in ("", "0"):
             return True
     return False
@@ -75,7 +75,7 @@ def hide_own_console() -> bool:
     if not hwnd:
         return False
     if keep_console_requested():
-        LOG.info("console: kept visible (HONEYCHAT_KEEP_CONSOLE is set)")
+        LOG.info("console: kept visible (%s is set)", KEEP_CONSOLE_ENV)
         return False
     if hide_window(hwnd):
         LOG.info("console: the launcher's command window was hidden")
@@ -141,7 +141,7 @@ def _looks_like_ours(pid: int, roots: tuple[str, ...]) -> bool:
         if root and root in line:
             return True
     return (
-        "honeychat" in line or "mooneclipse" in line or "todohelper" in line
+        "twistedgravity" in line or "honeychat" in line or "mooneclipse" in line or "todohelper" in line
     )
 
 

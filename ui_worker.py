@@ -1846,7 +1846,8 @@ class UiWorker(threading.Thread):
             import local_lie_service
 
             local_lie_service.set_busy_probe(
-                lambda: self._worker_is_running(self._api_lie_pass_worker)
+                lambda: (self._worker_is_running(self._api_lie_pass_worker)
+                         or self._worker_is_running(getattr(self, "api_test_worker", None)))
             )
         except Exception:  # noqa: BLE001 - the probe is best effort
             LOG.debug("local lie service busy probe could not be installed",
@@ -1898,12 +1899,11 @@ class UiWorker(threading.Thread):
         self.lie_detector_worker = lie_detector_worker
         # Shared visual counterpart to every optional beep alert.
         self.screen_blinker = screen_blinker
-        # Telegram is retired ("we don't use telegram now"): the parameter is kept
-        # only so an older caller cannot break, and nothing configures or reads it.
+        # Telegram is an optional background delivery channel.  The UI owns only
+        # its persisted token/chat settings; the worker owns all network I/O.
         self.telegram_notifier = telegram_notifier
-        # 钉钉提醒: the only message channel.  The UI only writes the webhook /
-        # switch and reads a status line, the worker owns the network.  Armed by
-        # the same 消息 selection as the other channels.
+        # 钉钉 is the peer message channel.  Both share the 消息 selection while
+        # retaining independent credentials and network workers.
         self.dingtalk_notifier = dingtalk_notifier
         # Future abnormal points use this single master gate and the existing
         # 声音 / 闪烁 / 消息 output selections.
@@ -2180,7 +2180,7 @@ class UiWorker(threading.Thread):
                 self._lie_accounting_worker.start()
                 self._lie_accounting_started = True
             app_version = version_label()
-            root.title(f"HoneyChat {app_version}")
+            root.title(f"TwistedGravity {app_version}")
             screen_width = root.winfo_screenwidth()
             screen_height = root.winfo_screenheight()
             # 调试窗口不抢前台：不设置 -topmost，游戏在爬绳/挂绳时保持焦点，
@@ -3897,7 +3897,8 @@ class UiWorker(threading.Thread):
 
             reminder_row = ttk.Frame(extra_panel)
             reminder_row.pack(fill="x", pady=(4, 0))
-            ttk.Label(reminder_row, text="提醒:").pack(side="left")
+            reminder_caption = ttk.Label(reminder_row, text="提醒:")
+            reminder_caption.pack(side="left")
             self._sound_alert_var = tk.BooleanVar(value=True)
             sound_check = ttk.Checkbutton(
                 reminder_row,
@@ -3924,24 +3925,48 @@ class UiWorker(threading.Thread):
                 command=self._shutdown_on_change,
             )
             telegram_check.pack(side="left")
-            # 钉钉消息: the group-robot webhook, in the same 提醒 row and the
-            # same plain button style as the other controls.  The button carries
-            # its own state (钉钉消息 / 钉钉已设置); the live status shares the
+            # Message-channel setup has its own line.  Its invisible lead-in
+            # uses the actual rendered width of 提醒: plus the same 4px gap as
+            # 声音, so Telegram starts directly below 声音 on every Tk font/DPI.
+            message_config_row = ttk.Frame(extra_panel)
+            message_config_row.pack(fill="x")
+            message_config_indent = ttk.Frame(
+                message_config_row,
+                width=reminder_caption.winfo_reqwidth() + 4,
+                height=1,
+            )
+            message_config_indent.pack(side="left")
+            message_config_indent.pack_propagate(False)
+            # Telegram is an optional peer of DingTalk.  The checkbox remains
+            # the single master delivery gate; this button only stores the BOT
+            # token (the chat ID is discovered after the user sends the bot a
+            # message).
+            self._telegram_bot_token, self._telegram_chat_id = (
+                self._load_telegram_settings()
+            )
+            self._telegram_button = ttk.Button(
+                message_config_row,
+                text="Telegram",
+                command=self._telegram_change_token,
+            )
+            self._telegram_button.pack(side="left")
+            # 钉钉消息: the group-robot webhook.  Its button carries its own
+            # state (钉钉消息 / 钉钉已设置); the live status shares the
             # 图层校准与巡逻 hint line instead of owning a row of its own.
             self._dingtalk_webhook = self._load_dingtalk_webhook()
             self._dingtalk_results: queue.Queue[tuple[Any, Any]] = queue.Queue()
             self._dingtalk_note = ""
             self._dingtalk_button = ttk.Button(
-                reminder_row,
+                message_config_row,
                 text="钉钉消息",
                 command=self._dingtalk_change_webhook,
             )
             self._dingtalk_button.pack(side="left", padx=(8, 0))
-            # 设备名: the marker every push carries ("HoneyChat 设备名 掉线 时间…"),
+            # 设备名: the marker every push carries ("TwistedGravity 设备名 掉线 时间…"),
             # so the group can tell two running machines apart.  Same plain
             # button style, and it reports its own state (设备名 / 名称已设置).
             self._dingtalk_name_button = ttk.Button(
-                reminder_row,
+                message_config_row,
                 text="设备名",
                 command=self._edit_dingtalk_name,
             )
@@ -3949,7 +3974,8 @@ class UiWorker(threading.Thread):
             for widget, hint_text in (
                 (sound_check, "发出dingdong的声音"),
                 (blink_check, "屏幕闪烁红色，适用于没声音的电脑"),
-                (telegram_check, "勾选后：掉线、测谎、循环 推送到钉钉群"),
+                (telegram_check, "勾选后：掉线、测谎、循环 推送到已设置的 Telegram / 钉钉"),
+                (self._telegram_button, "设置 Telegram BOT token（先向 BOT 发送一条消息以识别聊天）"),
                 (self._dingtalk_button, "设置钉钉群机器人的 webhook 链接（点击输入，留空清除）"),
                 (self._dingtalk_name_button, "设置推送消息里的设备名称（点击输入，留空清除）"),
             ):
@@ -3958,6 +3984,7 @@ class UiWorker(threading.Thread):
                 self._bind_key_tooltips.append(tooltip)
             self._refresh_dingtalk_button()
             self._refresh_dingtalk_name_button()
+            self._refresh_telegram_button()
             self._apply_dingtalk_settings()
             # 自动补给 is deliberately a button, not a saved mode.  Each press
             # starts one bounded panel-opening flow and leaves patrol settings
@@ -4666,14 +4693,14 @@ class UiWorker(threading.Thread):
         self._caption_separator = separator
 
         title = tk.Label(
-            bar, text=f"HoneyChat {app_version}", bg="#f0f0f0",
+            bar, text=f"TwistedGravity {app_version}", bg="#f0f0f0",
             anchor="w",
         )
         title.pack(side="left", padx=(10, 0))
         self._caption_title = title
         # Restored verbatim after a download progress line (see
         # ``_set_release_progress``), so the caption never keeps a stale status.
-        self._caption_title_base = f"HoneyChat {app_version}"
+        self._caption_title_base = f"TwistedGravity {app_version}"
 
         def _button(
             text: str, command: Any, image: Any = None, width: int = 3
@@ -4868,7 +4895,7 @@ class UiWorker(threading.Thread):
         import tkinter as tk
 
         viewer = tk.Toplevel(root)
-        viewer.title("HoneyChat 教学")
+        viewer.title("TwistedGravity 教学")
         viewer.transient(root)
         viewer.resizable(False, False)
         self._teaching_viewer = viewer
@@ -4955,7 +4982,7 @@ class UiWorker(threading.Thread):
         install_root = application_root(__file__)
         current = read_version(install_root / "VERSION")
         LOG.info(
-            "更新：正在桌面、当前目录及上级目录查找比 v%s 更新的 HoneyChat 安装包。",
+            "更新：正在桌面、当前目录及上级目录查找比 v%s 更新的 TwistedGravity 安装包。",
             current,
         )
         try:
@@ -4964,7 +4991,15 @@ class UiWorker(threading.Thread):
                 package_format=package_format(install_root),
             )
             LOG.info("更新：找到 v%s，来源 %s", package.version, package.path)
-            schedule_package_update(package, install_root)
+            # The process that is running now may have an old update helper.
+            # Run the helper shipped by the ZIP we just validated instead: it
+            # knows how to replace THIS release and avoids crossing an
+            # old-helper/new-package boundary during the restart hand-off.
+            from update_core import extract_package_helper, verify_archive_layout
+
+            verify_archive_layout(package.path, package.package_format)
+            helper = extract_package_helper(package.path, install_root)
+            schedule_package_update(package, install_root, helper=helper)
         except UpdateError as exc:
             LOG.warning("更新失败：%s", exc)
             return
@@ -5081,7 +5116,7 @@ class UiWorker(threading.Thread):
         if title is None:
             return
         try:
-            base = getattr(self, "_caption_title_base", "HoneyChat")
+            base = getattr(self, "_caption_title_base", "TwistedGravity")
             title.configure(text=f"{base} · {text}" if text else base)
         except Exception:  # noqa: BLE001 - a title is cosmetic
             LOG.debug("更新提示：标题更新失败", exc_info=True)
@@ -6471,6 +6506,7 @@ class UiWorker(threading.Thread):
             self._refresh_shutdown_status,
             self._refresh_countdown_status,
             self._drain_dingtalk_results,
+            self._sync_telegram_chat_id,
             self._refresh_panel_hints,
             self._tick_timed_logout,
             self._poll_yolo_exit,
@@ -9092,6 +9128,13 @@ class UiWorker(threading.Thread):
     def _api_test_busy(self) -> bool:
         """True when a drill is already running (the button says so instead of starting another)."""
 
+        try:
+            import local_lie_service
+            if self._auto_lie_backend_is_local() and local_lie_service.post_round_restart_pending():
+                self._set_api_test_status("本地测谎服务重启中，请稍候")
+                return True
+        except Exception:
+            LOG.debug("could not read local service restart state", exc_info=True)
         worker = getattr(self, "api_test_worker", None)
         if worker is not None and getattr(worker, "running", False):
             self._set_api_test_status("试跑已经在进行，请等它结束")
@@ -10180,10 +10223,18 @@ class UiWorker(threading.Thread):
                 self._api_lie_pass_worker, "completed_successfully", False
             ))
             terminal_outcome = str(outcome_state.get("terminal") or "") if outcome_state else ""
+            cancelled = bool(getattr(pass_worker, "_operator_cancelled", False))
+            if cancelled and outcome_state and not terminal_outcome:
+                outcome_state["timed_out"] = True
+                watching_outcome = False
+                release_capture = getattr(pass_worker, "release_outcome_capture", None)
+                if callable(release_capture):
+                    release_capture()
             transport_waiting_for_visual_outcome = bool(
                 getattr(self._api_lie_pass_worker, "transport_closed", False)
                 and getattr(self._api_lie_pass_worker, "feed_started", False)
                 and not terminal_outcome
+                and not cancelled
             )
             if terminal_outcome == "success":
                 # A server-close timeout is deliberately accounted as success
@@ -10206,7 +10257,7 @@ class UiWorker(threading.Thread):
                 # window so the same success/failure rules still decide the
                 # accounting result and whether the confirmation is clicked.
                 pass
-            elif not completed and not getattr(self, "_api_auto_lie_failed_handled", False):
+            elif not completed and not cancelled and not getattr(self, "_api_auto_lie_failed_handled", False):
                 # A WebSocket failure does not prove that the lie dialog has
                 # completed.  Clicking its fixed confirmation point, or
                 # resuming patrol beneath it, would operate the wrong game
@@ -10230,6 +10281,19 @@ class UiWorker(threading.Thread):
                     self._api_test_status.configure(
                         text="自动过测谎: 后端中断，未点击确认也未恢复运行；请按 Esc 处理。"
                     )
+            if (self._pass_served_by_local() and self._auto_lie_backend_is_local()
+                    and not getattr(pass_worker, "_post_round_restart_requested", False)
+                    and not pass_worker.is_alive()
+                    and (cancelled or terminal_outcome or (outcome_state and outcome_state.get("timed_out"))
+                         or (not watching_outcome and not transport_waiting_for_visual_outcome))):
+                pass_worker._post_round_restart_requested = True
+                try:
+                    import local_lie_service
+                    if local_lie_service.request_post_round_restart():
+                        self._local_lie_ready = False
+                        AUTO_LIE_LOG.info("本地测谎: post-round service restart queued")
+                except Exception:
+                    AUTO_LIE_LOG.exception("本地测谎: could not queue post-round restart")
             # A selection change asked for the 本地测谎 service to stop while this
             # pass was still using it.  Now that the pass is over, honour it.
             if getattr(self, "_local_lie_stop_pending", False):
@@ -10287,6 +10351,11 @@ class UiWorker(threading.Thread):
             return
         local_backend = self._auto_lie_backend_is_local()
         if local_backend:
+            import local_lie_service
+            if local_lie_service.post_round_restart_pending():
+                if hasattr(self, "_api_test_status"):
+                    self._api_test_status.configure(text="本地测谎服务重启中，请稍候")
+                return
             # Ask the port directly: a cached verdict is not evidence for THIS
             # window (a stale True aims the pass at a dead port).
             ready, note = self._ensure_local_lie_service(force_probe=True)
@@ -11002,6 +11071,7 @@ class UiWorker(threading.Thread):
             if not callable(stop):
                 return False
             self._api_auto_lie_pending = False
+            worker._operator_cancelled = True
             stop()
             AUTO_LIE_LOG.warning("自动过测谎: cancellation requested by Esc")
             return True
@@ -15097,12 +15167,16 @@ class UiWorker(threading.Thread):
         if hasattr(self, "_screen_blink_var"):
             data["screen_blink_enabled"] = bool(self._screen_blink_var.get())
         if hasattr(self, "_telegram_enabled_var"):
-            # `telegram_enabled` is the 消息 master switch and
-            # `telegram_machine_name` is the 设备名 carried by every 钉钉 push.
-            # Telegram's BOT token / chat ID are not written any more: the channel
-            # is retired, and writing empty strings would also erase values a
-            # restored build may still want.
+            # `telegram_enabled` is the shared 消息 master switch.  Keep the
+            # Telegram credentials in the same section so a setting save never
+            # silently erases an already configured bot.
             data["telegram_enabled"] = bool(self._telegram_enabled_var.get())
+            data["telegram_bot_token"] = str(
+                getattr(self, "_telegram_bot_token", "") or ""
+            ).strip()
+            data["telegram_chat_id"] = str(
+                getattr(self, "_telegram_chat_id", "") or ""
+            ).strip()
             data["telegram_machine_name"] = self._telegram_machine_var.get().strip()
         if hasattr(self, "_quick_messages"):
             data["quick_messages"] = list(self._quick_messages)
@@ -15230,6 +15304,86 @@ class UiWorker(threading.Thread):
         if not isinstance(data, dict):
             return ""
         return normalize_dingtalk_webhook(data.get("dingtalk_webhook", ""))
+
+    def _load_telegram_settings(self) -> tuple[str, str]:
+        """Return the saved BOT token and discovered chat ID without logging either."""
+
+        try:
+            data = json.loads(
+                self._shutdown_settings_path().read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            return "", ""
+        if not isinstance(data, dict):
+            return "", ""
+        return (
+            str(data.get("telegram_bot_token", "")).strip(),
+            str(data.get("telegram_chat_id", "")).strip(),
+        )
+
+    def _refresh_telegram_button(self) -> None:
+        """Show whether a Telegram token is stored without exposing it."""
+
+        button = getattr(self, "_telegram_button", None)
+        if button is None:
+            return
+        try:
+            button.configure(
+                text=("Telegram已设置" if str(
+                    getattr(self, "_telegram_bot_token", "") or ""
+                ).strip() else "Telegram")
+            )
+        except Exception:  # noqa: BLE001 - cosmetic state only
+            LOG.debug("Telegram button refresh failed", exc_info=True)
+
+    def _telegram_change_token(self) -> None:
+        """Save or clear the Telegram BOT token; the worker discovers its chat."""
+
+        try:
+            from tkinter import simpledialog
+
+            token = simpledialog.askstring(
+                "Telegram BOT token",
+                "粘贴 Telegram BOT token；留空则清除。\n"
+                "首次设置后，请先向 BOT 发送一条消息。",
+                parent=self._root,
+                show="*",
+            )
+        except Exception:
+            LOG.warning("Telegram token dialog could not open", exc_info=True)
+            return
+        if token is None:
+            return
+        self._telegram_bot_token = str(token).strip()
+        # A token identifies one bot; its former chat ID cannot safely travel
+        # to a replacement bot.
+        self._telegram_chat_id = ""
+        self._refresh_telegram_button()
+        self._shutdown_on_change()
+        LOG.info(
+            "Telegram BOT token %s",
+            "saved; verification will run in the background"
+            if self._telegram_bot_token else "cleared",
+        )
+
+    def _sync_telegram_chat_id(self) -> None:
+        """Persist a chat ID discovered asynchronously by the notifier worker."""
+
+        notifier = getattr(self, "telegram_notifier", None)
+        if notifier is None:
+            return
+        try:
+            snapshot = notifier.snapshot()
+            discovered = str(snapshot.get("chat_id", "")).strip()
+        except Exception:  # noqa: BLE001 - optional status only
+            LOG.debug("Telegram notifier state could not be read", exc_info=True)
+            return
+        if not discovered or discovered == str(
+                getattr(self, "_telegram_chat_id", "") or "").strip():
+            return
+        self._telegram_chat_id = discovered
+        self._shutdown_save_settings(self._shutdown_collect_data())
+        LOG.info("Telegram chat discovered and saved")
 
     def _apply_dingtalk_settings(self) -> None:
         """Hand the webhook / switch / 设备名称 to the 钉钉 worker and repaint.
@@ -15972,8 +16126,17 @@ class UiWorker(threading.Thread):
             setter = getattr(blinker, "set_enabled", None)
             if setter is not None:
                 setter(bool(data.get("screen_blink_enabled", False)))
-        # Telegram is retired: no notifier exists, so nothing to configure.  The
-        # 消息 master switch below still arms the 钉钉 channel.
+        telegram = getattr(self, "telegram_notifier", None)
+        if telegram is not None:
+            try:
+                telegram.configure(
+                    str(data.get("telegram_bot_token", "")),
+                    str(data.get("telegram_chat_id", "")),
+                    str(data.get("telegram_machine_name", "")),
+                )
+                telegram.set_enabled(bool(data.get("telegram_enabled", False)))
+            except Exception:  # noqa: BLE001 - optional channel
+                LOG.warning("Telegram settings could not be applied", exc_info=True)
         # 钉钉提醒: the webhook and the 消息 switch travel with the same section,
         # so a restored configuration arms the push without touching the panel.
         dingtalk = getattr(self, "dingtalk_notifier", None)
@@ -16946,17 +17109,20 @@ class UiWorker(threading.Thread):
             ):
                 self._screen_blink_var.set(bool(data["screen_blink_enabled"]))
             if hasattr(self, "_telegram_enabled_var"):
-                # `telegram_enabled` is the 消息 master switch (the 消息 checkbox)
-                # and `telegram_machine_name` is the 设备名 in every 钉钉 push.
-                # The BOT token / chat ID keys are Telegram-only and are no longer
-                # read or written; Telegram is retired.
                 self._telegram_enabled_var.set(bool(
                     data.get("telegram_enabled", False)
                 ))
+                self._telegram_bot_token = str(
+                    data.get("telegram_bot_token", "")
+                ).strip()
+                self._telegram_chat_id = str(
+                    data.get("telegram_chat_id", "")
+                ).strip()
                 self._telegram_machine_var.set(str(
                     data.get("telegram_machine_name", "")
                 ))
                 self._refresh_dingtalk_name_button()
+                self._refresh_telegram_button()
             if hasattr(self, "_quick_messages"):
                 self._quick_messages = normalize_quick_messages(
                     data.get("quick_messages", [])

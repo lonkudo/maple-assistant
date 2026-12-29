@@ -32,6 +32,7 @@ import json
 import logging
 import threading
 import time
+from pathlib import Path
 from typing import Any, Optional
 from urllib import error as urlerror
 from urllib import request as urlrequest
@@ -276,9 +277,37 @@ class LocalLieClient:
         ok, note = probe_local_lie_service(self.host, self.port)
         if not ok:
             raise LocalLieError(note)
+        # Health only proves that the HTTP listener is alive.  The current
+        # vendor build reads its encrypted-model key when it opens the actual
+        # inference session, so re-inject the launch-only value immediately
+        # before that request.  This also recovers a service that was already
+        # listening before this client process received its activation reply.
+        ws_product_key = ""
+        try:
+            import local_lie_service
+            from auto_lie_secret import get_server_secret
+
+            local_lie_service.rewrite_service_product_and_model_keys_from_memory(
+                Path(__file__).resolve().parent
+            )
+            # A service can remain listening long after its startup WS handshake
+            # expired.  Hand the current activation-server key to the *new*
+            # session so the vendor refreshes that handshake at the moment a
+            # selected video (or a live lie event) is about to feed frames.
+            # The first frame follows after the drill's 2.0 s visual-settle
+            # wait, safely inside the vendor's 15 s post-handshake deadline.
+            ws_product_key = str(get_server_secret() or "").strip()
+        except Exception:  # noqa: BLE001 - the server response remains authoritative
+            LOG.debug("local lie model-key session handoff failed", exc_info=True)
+        session_payload = {
+            "infer": self.infer,
+            "frame_standard": self.frame_standard,
+        }
+        if ws_product_key:
+            session_payload["ws_product_key"] = ws_product_key
         payload = _json_request(
             base_url(self.host, self.port) + "/v1/session",
-            payload={"infer": self.infer, "frame_standard": self.frame_standard},
+            payload=session_payload,
             timeout=SESSION_TIMEOUT_SEC,
         )
         if not payload.get("ok"):
@@ -289,6 +318,13 @@ class LocalLieClient:
         self.session_id = str(payload.get("session_id") or "")
         if not self.session_id:
             raise LocalLieError("本地测谎服务没有返回 session_id。")
+        # A valid session proves the vendor consumed the temporary model key.
+        # Later sessions repeat the short handoff above; nothing remains on disk
+        # between them.
+        try:
+            local_lie_service.note_model_key_consumed(Path(__file__).resolve().parent)
+        except Exception:  # noqa: BLE001 - cleanup must never invalidate a session
+            LOG.debug("local lie model-key post-session scrub failed", exc_info=True)
         quota = payload.get("quota_left")
         if isinstance(quota, (int, float)):
             self.quota_left = int(quota)

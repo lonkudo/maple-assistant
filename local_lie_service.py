@@ -506,7 +506,7 @@ def _own_image_names() -> set[str]:
     SIGTERM to the app's own pid - both look like a flash close with no trace.
     """
 
-    names = {"honeychat.exe", "mooneclipse.exe", "todohelper.exe",
+    names = {"twistedgravity.exe", "honeychat.exe", "mooneclipse.exe", "todohelper.exe",
              "mapleassistant.exe", "python.exe", "pythonw.exe"}
     try:
         names.add(Path(sys.executable).name.casefold())
@@ -564,8 +564,10 @@ def _pids_by_name(image: str) -> list[int]:
     return pids
 
 
-def scrub_service_credentials(app_root: Path | str) -> bool:
-    """Remove the plaintext CT card and WS key once the service has read them.
+def scrub_service_credentials(
+    app_root: Path | str, *, clear_model_key: bool = False,
+) -> bool:
+    """Remove launch-only plaintext credentials once the service has read them.
 
     The vendor reads ``data/ct_login_config.json`` (card + product key) at
     startup, so the two credentials only have to exist for the few seconds
@@ -574,10 +576,18 @@ def scrub_service_credentials(app_root: Path | str) -> bool:
     ``"partition_license_code": "CT_IN-…", "lie_product_key": "LIE-PLANET-001"``)
     and it kept live credentials in plain text where anyone could read them.
 
-    So: every launch rewrites both fields from the in-memory credentials the
-    licence heartbeat delivered, and every outcome blanks them again.  Everything
-    else in the document (authorization URL, backend switches, VM flags, the
-    ``lie3_*`` tuning) is left exactly as the package shipped it.
+    The newer CT package receives the activation-server product key through its
+    package-root ``login_config.json`` as both ``product_key`` and ``model_key``.
+    It can open the inference session after the HTTP health endpoint comes up,
+    so those two launch-only fields are cleared only after a successful session,
+    a failed launch, or a confirmed service stop.  ``license_code`` remains
+    untouched: it is the vendor's remembered monthly card, not this key.
+
+    So: every launch rewrites the transient fields from the in-memory
+    credentials the licence heartbeat delivered, and every outcome blanks them
+    again.  Everything else in either document (authorization URL, backend
+    switches, VM flags, the ``lie3_*`` tuning and ``license_code``) is left
+    exactly as the package shipped it.
 
     Returns True when the file changed.
     """
@@ -585,29 +595,51 @@ def scrub_service_credentials(app_root: Path | str) -> bool:
     root = find_service_root(app_root)
     if root is None:
         return False
+    changed = False
     path = service_credentials_path(app_root)
-    if path is None or not path.is_file():
-        return False
-    settings = _read_service_settings(path)
-    if not isinstance(settings, dict):
-        return False
-    card = normalise_credential(settings.get("partner_license_code"))
-    key = normalise_credential(settings.get("lie_product_key"))
-    if not card and not key:
-        return False                  # already clean
-    settings["partner_license_code"] = ""
-    settings["lie_product_key"] = ""
-    try:
-        _write_service_settings(path, settings)
-    except OSError as exc:
-        LOG.warning("local lie service: credentials could not be scrubbed (%s)", exc)
-        return False
-    LOG.info(
-        "local lie service: removed the plaintext credentials from %s after the "
-        "service read them (card=%s, key=%s); the next launch rewrites them from "
-        "memory", path.name, _mask(card) or "none", _mask(key) or "none",
-    )
-    return True
+    if path is not None and path.is_file():
+        settings = _read_service_settings(path)
+        if isinstance(settings, dict):
+            card = normalise_credential(settings.get("partner_license_code"))
+            key = normalise_credential(settings.get("lie_product_key"))
+            if card or key:
+                settings["partner_license_code"] = ""
+                settings["lie_product_key"] = ""
+                try:
+                    _write_service_settings(path, settings)
+                    changed = True
+                except OSError as exc:
+                    LOG.warning("local lie service: credentials could not be scrubbed (%s)", exc)
+                else:
+                    LOG.info(
+                        "local lie service: removed the plaintext credentials from %s after the "
+                        "service read them (card=%s, key=%s); the next launch rewrites them from "
+                        "memory", path.name, _mask(card) or "none", _mask(key) or "none",
+                    )
+
+    # ``login_config.json`` belongs to the engine shim.  The activation-server
+    # product key is deliberately mirrored into its two current names.  Its
+    # ``license_code`` is durable vendor state and must never be changed here.
+    engine_path = root / AUTH_SERVER_FILE
+    if clear_model_key and engine_path.is_file():
+        engine_settings = _read_service_settings(engine_path)
+        if isinstance(engine_settings, dict) and any(
+            normalise_credential(engine_settings.get(field))
+            for field in ("product_key", "model_key")
+        ):
+            engine_settings["product_key"] = ""
+            engine_settings["model_key"] = ""
+            try:
+                _write_service_settings(engine_path, engine_settings)
+                changed = True
+            except OSError as exc:
+                LOG.warning("local lie service: product/model keys could not be scrubbed (%s)", exc)
+            else:
+                LOG.info(
+                    "local lie service: cleared the launch-only product/model keys from %s",
+                    engine_path.name,
+                )
+    return changed
 
 
 def rewrite_service_credentials_from_memory(app_root: Path | str) -> bool:
@@ -684,6 +716,59 @@ def rewrite_service_credentials_from_memory(app_root: Path | str) -> bool:
         _mask(key),
     )
     return True
+
+
+def rewrite_service_product_and_model_keys_from_memory(app_root: Path | str) -> bool:
+    """Put the current activation-server key in both service runtime key fields.
+
+    This mirrors :func:`rewrite_service_credentials_from_memory`: the value comes
+    only from the already-validated activation-server reply held in memory.  It is
+    not recovered from an earlier file, and it is cleared after the vendor
+    accepts an inference session (or the launch fails).
+    """
+
+    try:
+        from auto_lie_secret import get_server_secret
+
+        model_key = normalise_credential(get_server_secret())
+    except Exception:  # noqa: BLE001 - no live credential yet
+        model_key = ""
+    if not model_key or _looks_like_placeholder(model_key) or credential_has_cjk(model_key):
+        return False
+    root = find_service_root(app_root)
+    if root is None:
+        return False
+    path = root / AUTH_SERVER_FILE
+    settings = _read_service_settings(path) if path.is_file() else None
+    if not isinstance(settings, dict):
+        return False
+    if (normalise_credential(settings.get("product_key")) == model_key
+            and normalise_credential(settings.get("model_key")) == model_key):
+        return False
+    settings["product_key"] = model_key
+    settings["model_key"] = model_key
+    try:
+        _write_service_settings(path, settings)
+    except OSError as exc:
+        LOG.warning("local lie service: product/model keys could not be written before launch (%s)", exc)
+        return False
+    LOG.info("local lie service: wrote the launch-only product/model keys from memory before start")
+    return True
+
+
+def note_model_key_consumed(app_root: Path | str) -> None:
+    """Clear runtime product/model keys after the vendor accepted a session.
+
+    The new package's health endpoint starts before its model loader runs, so a
+    health response is not proof that the key was consumed.  A successful
+    ``POST /v1/session`` is that proof.  The next session re-injects the same
+    live in-memory activation-server product key immediately before its request.
+    """
+
+    try:
+        scrub_service_credentials(app_root, clear_model_key=True)
+    except Exception:  # noqa: BLE001 - secret cleanup must never break a pass
+        LOG.debug("local lie service: model-key post-session scrub failed", exc_info=True)
 
 
 def _credentials_rewritable_from_memory() -> bool:
@@ -935,6 +1020,13 @@ def ensure_started(
         LOG.warning("local lie service: the CT card could not be restored (%s)", exc)
     except Exception:  # noqa: BLE001 - a repair must never block the start
         LOG.debug("local lie service: credential rewrite failed", exc_info=True)
+    # The current vendor package gets its runtime product/model fields from the
+    # package-root engine config rather than ``ct_login_config.json``.  Feed
+    # both fields the same live activation-server value for this launch only.
+    try:
+        rewrite_service_product_and_model_keys_from_memory(app_root)
+    except Exception:  # noqa: BLE001 - a missing optional field must not block start
+        LOG.debug("local lie service: model-key launch handoff failed", exc_info=True)
     # Do not hand the vendor a file without a usable key.  It would fall back to
     # the constant in its package, which the tracking server refuses, and the
     # attempt would burn a start cycle on a guaranteed failure (the 12:22 field
@@ -992,8 +1084,9 @@ def ensure_started(
                 _state.update(state="running", note=note, pids=pids,
                               started_by_app=True, card_rejected=False)
             LOG.info("local lie service: started (pid=%s, %s)", pids, note)
-            # 8765 answers, so the vendor has read card + key: blank them again,
-            # unconditionally (no credential stays in the file).
+            # 8765 answers, so the vendor has read the CT card + WS key.  The
+            # model key stays only until its first inference session opens;
+            # newer builds do not consume that field during /v1/health.
             try:
                 scrub_service_credentials(app_root)
             except Exception:  # noqa: BLE001 - a scrub must never block a start
@@ -1121,13 +1214,36 @@ def _scrub_after_attempt(app_root: Path | str) -> None:
     """
 
     try:
-        scrub_service_credentials(app_root)
+        scrub_service_credentials(app_root, clear_model_key=True)
     except Exception:  # noqa: BLE001 - housekeeping only
         LOG.debug("local lie service: credential scrub failed", exc_info=True)
 
 
 _supervisor_thread = None
 _supervisor_stop = threading.Event()
+# Switchable post-round experiment. The supervisor serializes the stop/start.
+RESTART_AFTER_LIVE_ROUND = False
+_round_restart_pending = threading.Event()
+
+
+def request_post_round_restart() -> bool:
+    """Queue one restart only for an app-owned, selected local service."""
+    with _lock:
+        owned = bool(_state.get("started_by_app"))
+        desired = _desired_active
+        supervisor = _supervisor_thread
+    if not RESTART_AFTER_LIVE_ROUND or not owned or not desired or not supervisor or not supervisor.is_alive():
+        LOG.info("local lie service: post-round restart skipped (disabled, external, or not selected)")
+        return False
+    _round_restart_pending.set()
+    with _lock:
+        _state.update(state="starting", note="正在重启本地测谎服务…")
+    LOG.info("local lie service: post-round restart queued")
+    return True
+
+
+def post_round_restart_pending() -> bool:
+    return _round_restart_pending.is_set()
 # The selection wants 本地测谎 (_desired_active), the install root the supervisor
 # uses (_desired_root), and the CT card the licence server delivered
 # (_state["online_card"]).  The service is started only when the selection wants it
@@ -1228,6 +1344,27 @@ def _supervisor_job(root, interval: float) -> None:
     gave_up_once = False
     while not _supervisor_stop.is_set():
         try:
+            if _round_restart_pending.is_set():
+                if _busy():
+                    _supervisor_stop.wait(0.2)
+                    continue
+                LOG.info("local lie service: post-round restart beginning")
+                started_at = time.monotonic()
+                stop_started_service()
+                if _supervisor_stop.is_set():
+                    _round_restart_pending.clear()
+                    return
+                with _lock:
+                    _state.update(state="starting", note="正在重启本地测谎服务…")
+                ok, note = ensure_started(root)
+                LOG.info("local lie service: post-round restart finished ok=%s elapsed=%.1fs note=%s", ok, time.monotonic() - started_at, note)
+                if ok:
+                    _round_restart_pending.clear()
+                else:
+                    # Normal supervisor retries own recovery. Clear the restart
+                    # request so it does not repeatedly stop the new process.
+                    _round_restart_pending.clear()
+                continue
             if is_running():
                 # The service answers, so it is up - a rejection latched by an
                 # earlier attempt must not keep the panel at 本地测谎启动失败.
@@ -1323,7 +1460,7 @@ def _supervisor_job(root, interval: float) -> None:
                         continue
         except Exception:  # noqa: BLE001 - supervision never dies
             LOG.warning("local lie service: supervisor start failed", exc_info=True)
-        _supervisor_stop.wait(interval)
+        _round_restart_pending.wait(interval)
 
 
 def _owner_marker_path() -> Path:
@@ -1529,6 +1666,7 @@ def supervisor_set_active(active: bool, app_root=None) -> None:
     global _selected_at
     if not active:
         _supervisor_stop.set()
+        _round_restart_pending.clear()
         with _lock:
             _supervisor_thread = None
             _desired_active = False
@@ -1754,6 +1892,10 @@ def stop_started_service() -> int:
             "was killed", root,
         )
         _release_ownership()
+        try:
+            scrub_service_credentials(root, clear_model_key=True)
+        except Exception:  # noqa: BLE001 - shutdown bookkeeping only
+            LOG.debug("local lie service: shutdown credential scrub failed", exc_info=True)
         with _lock:
             _state.update(state="idle", note="本地测谎服务已随程序停止",
                           started_by_app=False, pids=[])
@@ -1786,6 +1928,12 @@ def stop_started_service() -> int:
             ", ".join(str(pid) for pid in remaining),
         )
     _release_ownership()
+    # The process is gone now, so no model session can still be reading the
+    # launch-only value.  Do not leave it in the vendor folder between runs.
+    try:
+        scrub_service_credentials(root, clear_model_key=True)
+    except Exception:  # noqa: BLE001 - shutdown must finish regardless
+        LOG.debug("local lie service: shutdown credential scrub failed", exc_info=True)
     with _lock:
         _state.update(state="idle", note="本地测谎服务已随程序停止",
                       started_by_app=False, pids=[])

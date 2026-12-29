@@ -7,7 +7,7 @@ echo ============================================
 echo   BOSS Tracker One-Click Setup
 echo ============================================
 echo.
-echo This will install Python 3.10 if needed,
+echo This will install Python 3.11 if needed,
 echo create the local environment, and install all packages.
 echo Please keep this window open until it says complete.
 echo.

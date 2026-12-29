@@ -24,6 +24,7 @@ autolie_api/key_secret.txt
 
 # local virtual environments
 .venv/
+.venv311/
 venv/
 venv313/
 venv*/

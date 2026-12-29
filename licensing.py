@@ -312,7 +312,10 @@ def _recording_config_root(root: Optional[Path] = None) -> Path:
 
     if root is not None:
         return Path(root)
-    configured = os.environ.get("HONEYCHAT_CONFIG_DIR")
+    configured = (
+        os.environ.get("TWISTEDGRAVITY_CONFIG_DIR")
+        or os.environ.get("HONEYCHAT_CONFIG_DIR")
+    )
     if configured:
         return Path(configured)
     package_root = runtime_root()

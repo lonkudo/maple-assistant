@@ -4,3 +4,4 @@ opencv-python-headless>=4.10,<5
 pywin32>=306; sys_platform == "win32"
 cryptography>=42,<51
 psutil>=5.9
+zeroconf>=0.132,<1

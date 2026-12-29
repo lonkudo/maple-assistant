@@ -12,12 +12,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath 
 exit /b
 
 :elevated
-title HoneyChat Installer
+title TwistedGravity Installer
 cd /d "%~dp0"
 
 echo.
 echo ============================================
-echo   HoneyChat Installer
+echo   TwistedGravity Installer
 echo ============================================
 echo.
 echo   One-click setup (YOLO monster detection temporarily disabled).

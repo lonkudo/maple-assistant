@@ -49,7 +49,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $stageName = "protected-stage-$Version"
 $stage = Join-Path $root (Join-Path "work" $stageName)
-$out = Join-Path $root "release\HoneyChat-Protected"
+$out = Join-Path $root "release\TwistedGravity-Protected"
 $dataRoot = Join-Path $root "work\protected-data"
 
 # Reports the third-party modules reachable from assistant.py, and which of
@@ -177,7 +177,7 @@ function Resolve-BuildPython {
         if ($command) { return $command.Source }
         throw "Cannot find the build interpreter '$Requested'."
     }
-    $venv = Join-Path $root ".venv\Scripts\python.exe"
+    $venv = Join-Path $root ".venv311\Scripts\python.exe"
     if (Test-Path $venv) { return $venv }
     $command = Get-Command python -ErrorAction SilentlyContinue
     if ($command) {
@@ -219,7 +219,7 @@ function Install-MissingRequirement {
 
 function Test-FrozenStartup {
     param([string]$DistDir, [int]$TimeoutSeconds = 20)
-    $exe = Join-Path $DistDir "HoneyChat.exe"
+    $exe = Join-Path $DistDir "TwistedGravity.exe"
     if (-not (Test-Path $exe)) { throw "Packaged executable not found: $exe" }
 
     # Snapshot the package so the probe's own generated files can be removed
@@ -264,11 +264,11 @@ function Test-FrozenStartup {
         # output and a fast clean exit proves the bundled modules loaded.  The
         # usual reason for the early exit is that an assistant is already
         # running in this Windows session and owns the singleton mutex.
-        $others = @(Get-Process -Name "HoneyChat" -ErrorAction SilentlyContinue)
+        $others = @(Get-Process -Name "TwistedGravity" -ErrorAction SilentlyContinue)
         if ($others.Count -gt 0) {
-            Write-Host "Frozen import check passed: every bundled module imported, then the executable exited through the single-instance guard because $($others.Count) HoneyChat process(es) are already running in this session." -ForegroundColor Green
+            Write-Host "Frozen import check passed: every bundled module imported, then the executable exited through the single-instance guard because $($others.Count) TwistedGravity process(es) are already running in this session." -ForegroundColor Green
         } else {
-            Write-Warning "The packaged executable exited after ${TimeoutSeconds}s (exit code $exitCode) without an import error, and no other HoneyChat process is running, so the cause is unknown. Captured output:`n$captured"
+            Write-Warning "The packaged executable exited after ${TimeoutSeconds}s (exit code $exitCode) without an import error, and no other TwistedGravity process is running, so the cause is unknown. Captured output:`n$captured"
         }
     } else {
         Write-Host "Frozen startup check passed: the executable stayed running for ${TimeoutSeconds}s." -ForegroundColor Green
@@ -276,6 +276,8 @@ function Test-FrozenStartup {
 }
 
 $interpreter = Resolve-BuildPython -Requested $Python
+$pythonVersion = & $interpreter -c "import sys;print('%s.%s' % sys.version_info[:2])"
+if ($pythonVersion -ne '3.11') { throw "Protected build requires Python 3.11, found $pythonVersion" }
 Write-Host "Build interpreter: $interpreter" -ForegroundColor Cyan
 
 $report = Get-RequirementReport -Interpreter $interpreter
@@ -382,7 +384,7 @@ try {
     try {
         & $interpreter -m nuitka --standalone --assume-yes-for-downloads --enable-plugin=tk-inter `
             --windows-console-mode=hide `
-            "--output-dir=$out" "--output-filename=HoneyChat.exe" `
+            "--output-dir=$out" "--output-filename=TwistedGravity.exe" `
             @dataArguments @moduleArguments `
             assistant.py
         if ($LASTEXITCODE -ne 0) { throw "Nuitka compilation failed." }
@@ -395,7 +397,7 @@ try {
 }
 } else {
     $existingDist = Join-Path $out "assistant.dist"
-    if (-not (Test-Path (Join-Path $existingDist "HoneyChat.exe"))) {
+    if (-not (Test-Path (Join-Path $existingDist "TwistedGravity.exe"))) {
         throw "No completed Nuitka distribution is available to resume."
     }
     if (-not (Test-Path $dataRoot)) {
@@ -427,7 +429,7 @@ Option Explicit
 Dim shellApp, files, root, exePath, arguments, item
 Set files = CreateObject("Scripting.FileSystemObject")
 root = files.GetParentFolderName(WScript.ScriptFullName)
-exePath = root & "\HoneyChat.exe"
+exePath = root & "\TwistedGravity.exe"
 arguments = ""
 For Each item In WScript.Arguments
     arguments = arguments & " " & QuoteArgument(CStr(item))
@@ -437,8 +439,8 @@ Set shellApp = CreateObject("Shell.Application")
 On Error Resume Next
 shellApp.ShellExecute exePath, arguments, root, "runas", 0
 If Err.Number <> 0 Then
-    MsgBox "HoneyChat could not start (administrator permission was not granted)." & vbCrLf & _
-           "Run diagnose_start.bat to see the startup error.", 16, "HoneyChat"
+    MsgBox "TwistedGravity could not start (administrator permission was not granted)." & vbCrLf & _
+           "Run diagnose_start.bat to see the startup error.", 16, "TwistedGravity"
 End If
 On Error GoTo 0
 
@@ -478,15 +480,15 @@ exit /b
 $diagnoser = @"
 @echo off
 rem Diagnostic launcher: keeps this window open so a startup error is readable.
-rem HONEYCHAT_KEEP_CONSOLE stops the app from hiding this very window (every
+rem TWISTEDGRAVITY_KEEP_CONSOLE stops the app from hiding this very window (every
 rem other launch hides its command window - console_hide.apply_console_policy).
-set HONEYCHAT_KEEP_CONSOLE=1
+set TWISTEDGRAVITY_KEEP_CONSOLE=1
 cd /d "%~dp0"
 echo ============================================
-echo   HoneyChat diagnostic start
+echo   TwistedGravity diagnostic start
 echo ============================================
 echo.
-"%~dp0HoneyChat.exe" %*
+"%~dp0TwistedGravity.exe" %*
 echo.
 echo Exit code: %ERRORLEVEL%
 echo Send the text above to the developer if the assistant did not start.
@@ -545,7 +547,7 @@ if ($mfcCopied -notcontains "mfc140u.dll") {
 Write-Host "  pywin32 capture runtime: bundled $($mfcCopied -join ', ')" -ForegroundColor Cyan
 
 # Ship the complete standalone directory.  The executable's embedded Python
-# runtime lives beside HoneyChat.exe, so distributing only the .exe would
+# runtime lives beside TwistedGravity.exe, so distributing only the .exe would
 # be broken.  Operator-side license inventory/private material was never
 # copied into this directory by build_release.ps1.
 #
@@ -557,9 +559,11 @@ Write-Host "  pywin32 capture runtime: bundled $($mfcCopied -join ', ')" -Foregr
 # package without ever accepting a source package by mistake.  It is NOT a
 # leftover from an earlier build: it is created here, on purpose, from the
 # executable this run just compiled.
-$legacyExe = Join-Path $dist.FullName "MoonEclipse.exe"
-Copy-Item -LiteralPath (Join-Path $dist.FullName "HoneyChat.exe") -Destination $legacyExe -Force
-Write-Host "  legacy alias: MoonEclipse.exe (copy of this build's HoneyChat.exe, for pre-rename clients)" -ForegroundColor DarkGray
+$currentExe = Join-Path $dist.FullName "TwistedGravity.exe"
+foreach ($legacyName in @("HoneyChat.exe", "MoonEclipse.exe")) {
+    Copy-Item -LiteralPath $currentExe -Destination (Join-Path $dist.FullName $legacyName) -Force
+    Write-Host "  legacy alias: $legacyName (copy of TwistedGravity.exe)" -ForegroundColor DarkGray
+}
 
 # Never ship repository-internal or runtime-state files, even if an older staged
 # data layout still contains them: AGENTS.md is our own working rules, and
@@ -578,13 +582,13 @@ foreach ($name in $distOnly) {
 # The package name says "release", not "EXE"; the frozen package is a release
 # in its own right.  The archive carries both executable names above so frozen
 # updaters from before and after the product rename recognise the same package.
-$zip = Join-Path $root "release\HoneyChat-release-$Version.zip"
+$zip = Join-Path $root "release\TwistedGravity-release-$Version.zip"
 Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path (Join-Path $dist.FullName "*") -DestinationPath $zip -Force
 # Drop the previous name's archive as well, so no stale package is mistaken
 # for the current one.
 foreach ($pattern in @(
-    "HoneyChat-release-*.zip", "HoneyChat-EXE-*.zip",
+    "TwistedGravity-release-*.zip", "TwistedGravity-EXE-*.zip", "HoneyChat-release-*.zip", "HoneyChat-EXE-*.zip",
     "TodoHelper-release-*.zip", "TodoHelper-EXE-*.zip"
 )) {
     Get-ChildItem (Join-Path $root "release") -File -Filter $pattern |

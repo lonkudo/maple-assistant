@@ -58,7 +58,7 @@ def _notify(message: str) -> None:
     try:
         import ctypes
 
-        ctypes.windll.user32.MessageBoxW(None, message, "HoneyChat", 0x10)
+        ctypes.windll.user32.MessageBoxW(None, message, "TwistedGravity", 0x10)
     except Exception:
         pass
 

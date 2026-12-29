@@ -5,9 +5,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 $rootPath = [System.IO.Path]::GetFullPath($Root)
-$venvScripts = Join-Path $rootPath ".venv\Scripts"
+$venvScripts = Join-Path $rootPath ".venv311\Scripts"
 $pythonwPath = Join-Path $venvScripts "pythonw.exe"
-$assistantExePath = Join-Path $venvScripts "HoneyChat.exe"
+$assistantExePath = Join-Path $venvScripts "TwistedGravity.exe"
 $startupPath = Join-Path $rootPath "startup_probe.py"
 
 if (-not (Test-Path -LiteralPath $pythonwPath)) {
@@ -21,6 +21,7 @@ if (-not (Test-Path -LiteralPath $pythonwPath)) {
 # untouched.
 $targets = Get-CimInstance Win32_Process | Where-Object {
     $_.ProcessId -ne $PID -and (
+        $_.Name -ieq "TwistedGravity.exe" -or
         $_.Name -ieq "HoneyChat.exe" -or
         $_.Name -ieq "TodoHelper.exe" -or
         (( $_.Name -ieq "pythonw.exe" -or $_.Name -ieq "python.exe" ) -and
@@ -39,6 +40,7 @@ do {
     Start-Sleep -Milliseconds 100
     $remaining = Get-CimInstance Win32_Process | Where-Object {
         $_.ProcessId -ne $PID -and (
+            $_.Name -ieq "TwistedGravity.exe" -or
             $_.Name -ieq "HoneyChat.exe" -or
             $_.Name -ieq "TodoHelper.exe"
         )

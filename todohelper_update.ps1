@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Persistent HoneyChat restart and ZIP-update helper.
+    Persistent TwistedGravity restart and ZIP-update helper.
 
 .DESCRIPTION
     This script ships with every package.  The running application invokes it
@@ -35,7 +35,7 @@ function Get-RunningAssistantIds([string]$installRoot) {
     # Local\TodoHelper.Singleton.v1, so the freshly started instance hit the
     # singleton guard and exited silently ("restart failed", 1.3.33/1.3.34).
     $ids = @()
-    foreach ($name in @("HoneyChat", "MoonEclipse", "TodoHelper", "MapleAssistant")) {
+    foreach ($name in @("TwistedGravity", "HoneyChat", "MoonEclipse", "TodoHelper", "MapleAssistant")) {
         $ids += @(Get-Process -Name $name -ErrorAction SilentlyContinue |
             ForEach-Object { [int]$_.Id })
     }
@@ -102,7 +102,7 @@ function Wait-ForTarget([int]$targetProcessId, [string]$installRoot) {
         if (-not (Get-Process -Id $targetProcessId -ErrorAction SilentlyContinue)) { return }
         Start-Sleep -Milliseconds 100
     }
-    throw "Timed out waiting for HoneyChat to exit."
+    throw "Timed out waiting for TwistedGravity to exit."
 }
 
 function Wait-ForNoAssistants([string]$installRoot, [int]$seconds = 10) {
@@ -122,12 +122,12 @@ function Show-OperatorMessage([string]$message) {
     Write-UpdateLog "MESSAGE: $message"
     try {
         $shell = New-Object -ComObject WScript.Shell
-        [void]$shell.Popup($message, 20, "HoneyChat update", 48)
+        [void]$shell.Popup($message, 20, "TwistedGravity update", 48)
     } catch {
         try {
             Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
             [System.Windows.Forms.MessageBox]::Show(
-                $message, "HoneyChat update", 0, 16) | Out-Null
+                $message, "TwistedGravity update", 0, 16) | Out-Null
         } catch {
             # No interactive desktop: the log is the only channel left.
             Write-UpdateLog "MESSAGE (no window): $message"
@@ -140,6 +140,7 @@ function Find-PackageRoot([string]$stage, [string]$format) {
         ForEach-Object { $_.Directory } |
         Where-Object {
             if ($format -eq "frozen") {
+                (Test-Path (Join-Path $_ "TwistedGravity.exe")) -or
                 (Test-Path (Join-Path $_ "HoneyChat.exe")) -or
                 (Test-Path (Join-Path $_ "MoonEclipse.exe")) -or
                 (Test-Path (Join-Path $_ "TodoHelper.exe")) -or
@@ -148,7 +149,7 @@ function Find-PackageRoot([string]$stage, [string]$format) {
                 Test-Path (Join-Path $_ "assistant.py")
             }
         })
-    if ($candidates.Count -ne 1) { throw "Update ZIP has no unambiguous compatible HoneyChat package." }
+    if ($candidates.Count -ne 1) { throw "Update ZIP has no unambiguous compatible TwistedGravity package." }
     return $candidates[0].FullName
 }
 
@@ -160,7 +161,7 @@ function Copy-Package([string]$source, [string]$destination) {
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     Get-ChildItem -LiteralPath $source -Recurse -Force | ForEach-Object {
         $relative = $_.FullName.Substring($source.Length).TrimStart('\')
-        if (-not $relative -or $relative -match '^(\.git|\.venv|work|node_modules)(\\|$)') { return }
+        if (-not $relative -or $relative -match '^(\.git|\.venv|\.venv311|work|node_modules)(\\|$)') { return }
         # The live recording (layers, endpoints, jump points) is the "recording"
         # section of the config folder's user_config.json, and authorization is
         # auth.json / cim_identity.dat.  A package ships its own copy of that
@@ -218,7 +219,7 @@ function Backup-ReplacedFiles([string]$source, [string]$destination, [string]$ba
     $copied = 0
     Get-ChildItem -LiteralPath $source -Recurse -Force -File | ForEach-Object {
         $relative = $_.FullName.Substring($source.Length).TrimStart('\')
-        if (-not $relative -or $relative -match '^(\.git|\.venv|work|node_modules)(\\|$)') { return }
+        if (-not $relative -or $relative -match '^(\.git|\.venv|\.venv311|work|node_modules)(\\|$)') { return }
         if ($_.Name -ieq "user_config.json" -or $_.Name -ieq "auth.json" -or
                 $_.Name -ieq "cim_identity.dat") { return }
         $existing = Join-Path $destination $relative
@@ -363,11 +364,11 @@ try {
         $detail = if ($remaining.Count -gt 0) { $remaining -join "; " } else { "process details unavailable" }
         Write-UpdateLog ("FAILED: assistant instance still holds the install folder: " + $detail)
         throw ("助手仍在运行，无法替换程序文件（" + $detail + "）。" +
-            "请先关闭该助手；若它以管理员身份运行，请以管理员身份启动 HoneyChat 后再更新。")
+            "请先关闭该助手；若它以管理员身份运行，请以管理员身份启动 TwistedGravity 后再更新。")
     }
 } catch {
     Write-UpdateLog "FAILED: $($_.Exception.Message)"
-    Show-OperatorMessage ("HoneyChat did not exit, so the update was not installed." + [Environment]::NewLine +
+    Show-OperatorMessage ("TwistedGravity did not exit, so the update was not installed." + [Environment]::NewLine +
         "Close the assistant and click the update icon again, or unpack the package by hand.")
     exit 1
 }
@@ -536,7 +537,7 @@ function Start-Assistant([string]$installRoot) {
             }
         }
     }
-    foreach ($name in @("HoneyChat.exe", "MoonEclipse.exe", "TodoHelper.exe", "MapleAssistant.exe")) {
+    foreach ($name in @("TwistedGravity.exe", "HoneyChat.exe", "MoonEclipse.exe", "TodoHelper.exe", "MapleAssistant.exe")) {
         $candidate = Join-Path $installRoot $name
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
         try {
@@ -602,7 +603,7 @@ function Test-AssistantAlive([string]$installRoot, [int]$startedPid, [int]$secon
             }
         }
         if ($tracked -eq 0) {
-            foreach ($name in @("HoneyChat", "MoonEclipse", "TodoHelper", "MapleAssistant")) {
+            foreach ($name in @("TwistedGravity", "HoneyChat", "MoonEclipse", "TodoHelper", "MapleAssistant")) {
                 $candidate = $null
                 try {
                     $candidate = Get-Process -Name $name -ErrorAction SilentlyContinue |
@@ -620,8 +621,8 @@ function Test-AssistantAlive([string]$installRoot, [int]$startedPid, [int]$secon
 $startedPid = Start-Assistant $root
 if ($startedPid -eq 0) {
     Write-UpdateLog "FAILED: no launcher could be started"
-    Show-OperatorMessage ("HoneyChat was not restarted: no usable launcher was found in " + $root + "." + [Environment]::NewLine +
-        "Start HoneyChat.exe from that folder and send update-helper.log to the developer.")
+    Show-OperatorMessage ("TwistedGravity was not restarted: no usable launcher was found in " + $root + "." + [Environment]::NewLine +
+        "Start TwistedGravity.exe from that folder and send update-helper.log to the developer.")
 } elseif (-not (Test-AssistantAlive $root $startedPid 8)) {
     # The single-instance mutex or a startup failure can kill the fresh instance
     # within a second, which used to be the end of it.  Retry through the same
@@ -633,9 +634,9 @@ if ($startedPid -eq 0) {
         Write-UpdateLog "restart confirmed after retry: pid=$retryPid"
         $startedPid = $retryPid
     } else {
-        Write-UpdateLog ("WARNING: no HoneyChat process after the retry (UAC declined, or the new install cannot start); " +
+        Write-UpdateLog ("WARNING: no TwistedGravity process after the retry (UAC declined, or the new install cannot start); " +
             "start it by hand with 启动助手.bat")
-        Show-OperatorMessage ("HoneyChat was not restarted automatically." + [Environment]::NewLine +
+        Show-OperatorMessage ("TwistedGravity was not restarted automatically." + [Environment]::NewLine +
             "Start it with 启动助手.bat and send update-helper.log to the developer.")
     }
 } else {

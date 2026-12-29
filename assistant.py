@@ -329,7 +329,7 @@ def _assistant_instance_pids() -> list[int]:
                     # "honeychat" is the current image name; the older ones stay so
                     # an installation that predates the rename is still recognised.
                     if image.startswith(
-                        ("honeychat", "mooneclipse", "todohelper", "mapleassistant")
+                        ("twistedgravity", "honeychat", "mooneclipse", "todohelper", "mapleassistant")
                     ):
                         pid = int(entry.th32ProcessID)
                         if pid != os.getpid():
@@ -367,7 +367,7 @@ def _acquire_single_instance_mutex(
         # Treat access denied as proof that the singleton already exists.
         if error_code == 5:
             return None
-        raise OSError(error_code, "could not create HoneyChat singleton mutex")
+        raise OSError(error_code, "could not create TwistedGravity singleton mutex")
     if error_code == 183:  # ERROR_ALREADY_EXISTS
         kernel32.CloseHandle(handle)
         return None
@@ -435,8 +435,8 @@ def _show_already_running_notice() -> None:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.MessageBoxW(
             None,
-            "HoneyChat 已经在运行。\n\n请在任务栏中找到现有窗口；如需重启，请先关闭它。",
-            "HoneyChat",
+            "TwistedGravity 已经在运行。\n\n请在任务栏中找到现有窗口；如需重启，请先关闭它。",
+            "TwistedGravity",
             0x00000040,  # MB_ICONINFORMATION
         )
     except Exception:
@@ -621,7 +621,7 @@ def _recording_log_header(
     except (TypeError, ValueError):
         body = repr(recording)
     return (
-        "# ===== HoneyChat log =====\n"
+        "# ===== TwistedGravity log =====\n"
         f"# started  {stamp}\n"
         f"# version  {version}\n"
         f"# mode     {run_mode.describe()}\n"
@@ -656,7 +656,7 @@ def _clear_previous_log_files() -> None:
 
     root = Path(__file__).resolve().parent
     skipped_dirs = {
-        ".venv", ".venv-win", "release", ".git",
+        ".venv", ".venv311", ".venv-win", "release", ".git",
         "recording-assets", "detect_video", "sound",
     }
     bases = [root]
@@ -893,7 +893,7 @@ def main() -> int:
         except (TypeError, ValueError):
             text_body = ""
         header = (
-            "# ===== HoneyChat log =====\n"
+        "# ===== TwistedGravity log =====\n"
             f"# started  {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
             f"# version  {version_label()}\n"
             f"# mode     {run_mode.describe()}\n"
@@ -1086,11 +1086,7 @@ def main() -> int:
     from lie_detector_worker import LieDetectorWorker
     from lie_screenshot_recorder import LieScreenshotRecorder
     from screen_blinker import ScreenBlinker
-    # 消息推送 is 钉钉 only now: the operator stopped using Telegram ("we don't
-    # use telegram now"), so the notifier is deliberately not created and no
-    # Telegram settings are applied.  The module stays in the repository (and its
-    # saved token/chat keys stay in user_config.json) so this is a one-line
-    # restore if the channel is ever wanted again.
+    from telegram_notifier import TelegramNotifier
     from dingtalk_notifier import DingTalkNotifier
     from abnormal_notifier import AbnormalNotifier
     from focus_worker import FocusWorker
@@ -2838,6 +2834,7 @@ def main() -> int:
                 aim_enabled=True,
                 window_title=args.window_title,
                 backend_opener=_local_lie_opener(fps),
+                local_health_experiment=True,
             )
         # One randomly chosen host, with all of that host's ports handed over:
         # the drill's own probe then picks the best instance of that host.
@@ -2995,15 +2992,16 @@ def main() -> int:
     # 钉钉提醒: the operator's group-robot webhook, armed by the 消息 selection.
     # One alert helper fans the key events (掉线 / 测谎 / 循环) out to every
     # enabled channel, so no worker has to know how many channels exist.
-    # Telegram is retired: it is not constructed, so no send is attempted and the
-    # log no longer reports "Telegram notify failed: BOT token 未配置" for events
-    # the operator never wanted on that channel.
-    telegram_notifier = None
+    # The 消息 selection fans the same alert to either configured channel.  Each
+    # notifier owns its own bounded background queue, so an unreachable Telegram
+    # endpoint cannot delay gameplay or DingTalk delivery.
+    telegram_notifier = TelegramNotifier(stop_event)
     dingtalk_notifier = DingTalkNotifier(stop_event)
 
     def _message_alert(event_type: str) -> None:
         """Publish one key event to the optional message channels."""
 
+        telegram_notifier.notify(event_type)
         dingtalk_notifier.notify(event_type)
 
     # This is intentionally not connected to an event producer yet.  Each
@@ -3663,6 +3661,7 @@ def main() -> int:
         countdown_worker,
         lie_detector_worker,
         parked_watch,
+        telegram_notifier,
         dingtalk_notifier,
         focus_worker,
     ]
@@ -3704,9 +3703,7 @@ def main() -> int:
             countdown_worker=countdown_worker,
             lie_detector_worker=lie_detector_worker,
             screen_blinker=screen_blinker,
-            # Telegram is retired: the notifier is not passed, so none of its
-            # saved settings are applied and no send is ever attempted.
-            telegram_notifier=None,
+            telegram_notifier=telegram_notifier,
             dingtalk_notifier=dingtalk_notifier,
             abnormal_notifier=abnormal_notifier,
             on_reconnect_success=lambda: _message_alert("重连成功"),
@@ -3803,7 +3800,7 @@ def main() -> int:
     supervisor.start()
 
     logging.info(
-        "HoneyChat %s starting from %s",
+        "TwistedGravity %s starting from %s",
         version_label(),
         Path(__file__).resolve().parent,
     )
@@ -3813,7 +3810,7 @@ def main() -> int:
     )
     try:
         if ui_worker is not None:
-            logging.info("opening HoneyChat Debug UI")
+            logging.info("opening TwistedGravity Debug UI")
             # Tk must run on Python's main thread on Windows. All automation
             # work remains in its own independent workers.
             ui_worker.run()

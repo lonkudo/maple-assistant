@@ -112,7 +112,7 @@ if (Test-Path -LiteralPath $scriptCopy) {
 }
 
 Write-Host "== no-trade build: verify staged package ==" -ForegroundColor Cyan
-$python = Join-Path $root ".venv\Scripts\python.exe"
+$python = Join-Path $root ".venv311\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $python)) { $python = "python" }
 Push-Location $out
 try {

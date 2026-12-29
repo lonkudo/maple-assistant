@@ -5,11 +5,14 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$pythonExe = if ($Python) { $Python } elseif (Test-Path (Join-Path $root ".venv\Scripts\python.exe")) { Join-Path $root ".venv\Scripts\python.exe" } else { "python" }
-$out = Join-Path $root "release\HoneyChatInstaller.exe"
+$pythonExe = if ($Python) { $Python } else { Join-Path $root ".venv311\Scripts\python.exe" }
+if (-not (Test-Path -LiteralPath $pythonExe)) { throw "Python 3.11 build environment .venv311 is missing." }
+$pythonVersion = & $pythonExe -c "import sys;print('%s.%s' % sys.version_info[:2])"
+if ($pythonVersion -ne '3.11') { throw "Installer build requires Python 3.11, found $pythonVersion" }
+$out = Join-Path $root "release\TwistedGravityInstaller.exe"
 $work = Join-Path $root "work\installer-build"
 Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath (Join-Path $root "release\HoneyChatInstaller") -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath (Join-Path $root "release\TwistedGravityInstaller") -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
@@ -18,7 +21,7 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 # their non-Python pin data explicitly and put the repository root on the module
 # path: ``update_core``/``lanzou_source`` live there, shared with the desktop
 # application.  The built EXE remains a separate bootstrap artifact and is never
-# published inside HoneyChat app manifests.
+# published inside TwistedGravity app manifests.
 #
 # The imaging stack and the CT-service bridge are deliberately NOT followed.
 # Nuitka walks imports statically, so ``licensing -> auto_lie_secret /
@@ -48,7 +51,7 @@ $env:PYTHONPATH = if ($previousPythonPath) { "$root;$previousPythonPath" } else 
 try {
     & $pythonExe -m nuitka --onefile --enable-plugin=tk-inter --windows-console-mode=disable `
         --disable-plugin=multiprocessing `
-        --output-dir=$work --output-filename=HoneyChatInstaller.exe `
+        --output-dir=$work --output-filename=TwistedGravityInstaller.exe `
         @excludeArgs `
         --include-data-file="$root\activation_server_pin.json=activation_server_pin.json" `
         --include-data-file="$root\license_public_key.json=license_public_key.json" `
@@ -60,7 +63,7 @@ try {
     $env:PYTHONPATH = $previousPythonPath
 }
 if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
-$built = Get-ChildItem -LiteralPath $work -File -Filter "HoneyChatInstaller.exe" | Select-Object -First 1
+$built = Get-ChildItem -LiteralPath $work -File -Filter "TwistedGravityInstaller.exe" | Select-Object -First 1
 if (-not $built) { throw "installer output missing" }
 Copy-Item -LiteralPath $built.FullName -Destination $out -Force
 Write-Host "Installer ready: $out" -ForegroundColor Green

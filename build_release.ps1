@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    打包 HoneyChat 的最小发布文件夹。
+    打包 TwistedGravity 的最小发布文件夹。
 
 .DESCRIPTION
     只复制运行所需的文件（不含虚拟环境、日志、测试、work 数据、git 元数据）。
@@ -30,7 +30,7 @@ if ($Version -notmatch '^\d+\.\d+\.\d+$') {
     throw "版本号必须是 1.0.0 这样的三段数字（主.次.补丁）: $Version"
 }
 if (-not $OutDir) {
-    $OutDir = "release\HoneyChat"
+    $OutDir = "release\TwistedGravity"
 }
 $out = Join-Path $root $OutDir
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
@@ -86,16 +86,18 @@ foreach ($f in $rootFiles) { Copy-Item $f.FullName $out }
 # that raises at import time.
 $endpointsSource = Join-Path $root "endpoints_protected.py"
 $endpointsDir = Join-Path $root "work\endpoints-pyd"
-# Nuitka lives in the package environment (Python 3.10), which is also the
+# Nuitka lives in the package environment (Python 3.11), which is also the
 # interpreter the shipped .pyd must match.  The compile step used to reference an
 # undefined $python, so a stale cache could not be refreshed at all ("The
 # expression after '&' ... was not valid").  Fall back to PATH, and fail below
 # with a clear message rather than silently shipping the old table.
-$endpointsPython = Join-Path $root ".venv\Scripts\python.exe"
+$endpointsPython = Join-Path $root ".venv311\Scripts\python.exe"
 if (-not (Test-Path -LiteralPath $endpointsPython)) {
-    $endpointsPython = "python"
+    throw "Python 3.11 build environment .venv311 is missing."
 }
-$endpointsPyd = @(Get-ChildItem -LiteralPath $endpointsDir -File -Filter "endpoints_protected*.pyd" -ErrorAction SilentlyContinue) |
+$pythonVersion = & $endpointsPython -c "import sys;print('%s.%s' % sys.version_info[:2])"
+if ($pythonVersion -ne '3.11') { throw "Expected Python 3.11, found $pythonVersion" }
+$endpointsPyd = @(Get-ChildItem -LiteralPath $endpointsDir -File -Filter "endpoints_protected.cp311-*.pyd" -ErrorAction SilentlyContinue) |
     Sort-Object -Property Name | Select-Object -First 1
 # The cache in work\endpoints-pyd is only a build accelerant.  Treating its mere
 # existence as "up to date" shipped a stale table once: the 2026-11-09 .pyd (built
@@ -127,7 +129,7 @@ if ((-not $endpointsPyd -or $endpointsStale) -and (Test-Path -LiteralPath $endpo
     if ($endpointsBuildExit -ne 0) {
         throw "compiling the endpoint table failed (nuitka exit $endpointsBuildExit)"
     }
-    $endpointsPyd = @(Get-ChildItem -LiteralPath $endpointsDir -File -Filter "endpoints_protected*.pyd" -ErrorAction SilentlyContinue) |
+    $endpointsPyd = @(Get-ChildItem -LiteralPath $endpointsDir -File -Filter "endpoints_protected.cp311-*.pyd" -ErrorAction SilentlyContinue) |
         Sort-Object -Property Name | Select-Object -First 1
 }
 if ($endpointsPyd) {
@@ -140,15 +142,10 @@ Copy-Item -LiteralPath $versionFile -Destination (Join-Path $out "VERSION")
 # A version overlay must not replace the package launcher with the development launcher: write the
 # launcher into the package so an update keeps using the installed .venv.  There is one environment
 # only — the remote API means no local model, so no CPU/CUDA choice.
-$environmentDir = ".venv"
+$environmentDir = ".venv311"
 $packageBat = @"
 @echo off
 cd /d "%~dp0"
-if not exist "$environmentDir\Scripts\pythonw.exe" (
-    echo Package environment missing. Run the installer once.
-    pause
-    exit /b 1
-)
 rem Start the hidden, elevated launcher and close this console immediately.
 rem Waiting for wscript.exe kept a cmd window on screen around the UAC prompt,
 rem so users read it as something harmful.  "start" detaches the launcher: this
@@ -168,12 +165,17 @@ statusPath = root & "\assistant-launch-status.log"
 arguments = "-NoProfile -ExecutionPolicy Bypass -File " & QuoteArgument(restartScript) & " -Root " & QuoteArgument(root)
 
 Set shellApp = CreateObject("Shell.Application")
+If Not files.FileExists(pythonwPath) Then
+    MsgBox "Python 3.11 setup is required. Setup will start; launch the assistant again after it completes.", 64, "TwistedGravity"
+    shellApp.ShellExecute "powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File " & QuoteArgument(root & "\install.ps1"), root, "runas", 1
+    WScript.Quit
+End If
 WriteStatus "Launcher requested a hidden assistant restart."
 On Error Resume Next
 shellApp.ShellExecute "powershell.exe", arguments, root, "runas", 0
 If Err.Number <> 0 Then
     WriteStatus "Windows could not start the assistant: " & Err.Description
-    MsgBox "HoneyChat could not start. Open assistant-launch-status.log in this folder.", 16, "HoneyChat"
+    MsgBox "TwistedGravity could not start. Open assistant-launch-status.log in this folder.", 16, "TwistedGravity"
 End If
 On Error GoTo 0
 
@@ -363,7 +365,7 @@ Write-Host "  3. 安装完成后双击 启动助手.bat 开始。" -ForegroundCo
 Write-Host ""
 
 if ($Zip) {
-    $zipPath = Join-Path $root "release\HoneyChat-$Version.zip"
+    $zipPath = Join-Path $root "release\TwistedGravity-$Version.zip"
     # 仅替换同版本的压缩包；历史发布包保留。
     if (Test-Path -LiteralPath $zipPath) {
         Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue

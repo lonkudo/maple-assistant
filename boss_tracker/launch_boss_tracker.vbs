@@ -4,7 +4,7 @@ Dim shell, files, root, pythonw, app
 Set shell = CreateObject("WScript.Shell")
 Set files = CreateObject("Scripting.FileSystemObject")
 root = files.GetParentFolderName(WScript.ScriptFullName)
-pythonw = root & "\.venv\Scripts\pythonw.exe"
+pythonw = root & "\.venv311\Scripts\pythonw.exe"
 app = root & "\app.py"
 
 If files.FileExists(pythonw) And files.FileExists(app) Then

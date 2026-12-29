@@ -1,4 +1,4 @@
-"""Publish a separately-built MoonEclipse package to the activation server.
+"""Publish a separately-built TwistedGravity package to the activation server.
 
 The server stages every byte before it publishes anything, so an interrupted or
 half-failed transfer can never become the current release:
@@ -39,7 +39,7 @@ MANIFEST_FORMAT = "moon-eclipse-release-manifest/v1"
 UPLOAD_PATH = "/api/v1/operator/releases/files"
 # Only the compiled package may be published: shipping the Python sources to
 # every installer client is what the protected build exists to prevent.
-PROTECTED_EXECUTABLE = "MoonEclipse.exe"
+PROTECTED_EXECUTABLE = "TwistedGravity.exe"
 SOURCE_MARKER = "assistant.py"
 # Matches release_api.VERSION_PATTERN so a bad version fails here instead of
 # after a full upload.
@@ -47,7 +47,7 @@ VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+(?:[A-Za-z0-9._-]{0,16})$")
 MAX_UPLOAD_WORKERS = 4
 TOKEN_ENVIRONMENT = "MOONECLIPSE_RELEASE_PUBLISH_TOKEN"
 
-EXCLUDED_PARTS = {".git", ".venv", "__pycache__", "work", "release", "助手配置", "data", "recordings", "updates", "logs"}
+EXCLUDED_PARTS = {".git", ".venv", ".venv311", "__pycache__", "work", "release", "助手配置", "data", "recordings", "updates", "logs"}
 # Local scratch the packaging step leaves beside the staged sources.  These are
 # not part of the product, so they must never reach an installer manifest.
 EXCLUDED_FILES = {
@@ -140,7 +140,7 @@ def _require_protected_payload(source: Path) -> None:
     """Refuse anything that is not the compiled package.
 
     The manifest validates either way, so nothing else stops a source tree from
-    being published: pointing --source at release\\MoonEclipse shipped every
+    being published: pointing --source at release\\TwistedGravity shipped every
     .py file to installer clients.  Require the executable and reject the
     source markers explicitly.
     """
@@ -149,18 +149,18 @@ def _require_protected_payload(source: Path) -> None:
         raise SystemExit(
             f"--source contains {SOURCE_MARKER}: that is the source package. "
             "Publish the protected build instead, for example "
-            "release\\MoonEclipse-Protected\\assistant.dist"
+            "release\\TwistedGravity-Protected\\assistant.dist"
         )
     if not (source / PROTECTED_EXECUTABLE).is_file():
         raise SystemExit(
             f"--source has no {PROTECTED_EXECUTABLE}, so it is not a protected "
-            "package (expected release\\MoonEclipse-Protected\\assistant.dist)"
+            "package (expected release\\TwistedGravity-Protected\\assistant.dist)"
         )
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Publish MoonEclipse installer files")
-    parser.add_argument("--source", type=Path, required=True, help="protected package directory, for example release\\MoonEclipse-Protected\\assistant.dist")
+    parser = argparse.ArgumentParser(description="Publish TwistedGravity installer files")
+    parser.add_argument("--source", type=Path, required=True, help="protected package directory, for example release\\TwistedGravity-Protected\\assistant.dist")
     parser.add_argument("--version", required=True)
     parser.add_argument(
         "--jobs", type=int, default=MAX_UPLOAD_WORKERS,
